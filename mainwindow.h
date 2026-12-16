@@ -1,0 +1,58 @@
+#ifndef MAINWINDOW_H
+#define MAINWINDOW_H
+
+#include <QMainWindow>
+#include <QString>
+
+class QFrame;
+class QLabel;
+class QPushButton;
+class QStackedWidget;
+class QWidget;
+
+QT_BEGIN_NAMESPACE
+namespace Ui {
+    class MainWindow;
+}
+QT_END_NAMESPACE
+
+// 负责初始化窗口以及界面控件
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+private:
+    /*
+     * 模块卡片同时保存容器、点击按钮和状态标签。
+     * 后续模块分别使用它们完成首页布局、页面导航和状态更新。
+     */
+    struct ModuleCard {
+        QFrame *frame = nullptr;    // 加入首页网格布局
+        QPushButton *button = nullptr;  // 建立页面跳转连接
+        QLabel *statusLabel = nullptr;  // 由对应模块更新运行状态
+    };
+
+    /* Qt Designer 自动生成的界面对象。 */
+    Ui::MainWindow *ui = nullptr;
+
+    /* 系统首页和后续业务页面共用一个页面栈。 */
+    QStackedWidget *pageStack = nullptr;
+    QWidget *homePage = nullptr;
+
+    /* 创建系统首页和页面栈。 */
+    void initPages();
+
+    /* 创建首页使用的模块入口卡片。 */
+    ModuleCard createModuleCard(const QString &title,
+                                const QString &initialStatus);
+
+    /* 创建业务页面共用的顶部标题栏和返回按钮。 */
+    QFrame *createAppBar(const QString &title,
+                         QPushButton **backButton);
+};
+
+#endif // MAINWINDOW_H
