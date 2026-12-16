@@ -39,9 +39,21 @@ private:
     /* Qt Designer 自动生成的界面对象。 */
     Ui::MainWindow *ui = nullptr;
 
+    /*
+    MainWindow          主窗口
+    │
+    └── pageStack       页面管理容器
+            │
+            └── homePage    首页
+                   │
+                   ├── 标题
+                   ├── 文字
+                   ├── 布局
+                   └── 其他控件
+    */
     /* 系统首页和后续业务页面共用一个页面栈。 */
-    QStackedWidget *pageStack = nullptr;
-    QWidget *homePage = nullptr;
+    QStackedWidget *pageStack = nullptr;    // 用来够管理多个页面的容器，同一时间只显示其中一个页面
+    QWidget *homePage = nullptr;    // 页面
 
     /* 创建系统首页和页面栈。 */
     void initPages();

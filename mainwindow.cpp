@@ -130,7 +130,7 @@ MainWindow::ModuleCard MainWindow::createModuleCard(
 /* 创建页面栈和系统首页。 */
 void MainWindow::initPages() {
     /* 页面切换只改变当前显示内容，不负责业务线程的启动和停止。 */
-    pageStack = new QStackedWidget(this);
+    pageStack = new QStackedWidget(this);   // 能够管理多个页面的容器，同一时间只显示其中一个页面
     setCentralWidget(pageStack);
 
     /* 定义系统首页和后续业务页面共用的基础风格。 */
@@ -268,6 +268,6 @@ void MainWindow::initPages() {
     homeScroll->setWidget(homeContent);
     homePageLayout->addWidget(homeScroll, 1);
 
-    pageStack->addWidget(homePage);
-    pageStack->setCurrentWidget(homePage);
+    pageStack->addWidget(homePage);     // 将 homePage 这个首页对象添加到 pageStack 中
+    pageStack->setCurrentWidget(homePage);  // 表示当前显示首页
 }
