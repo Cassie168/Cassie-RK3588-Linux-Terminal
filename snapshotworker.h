@@ -6,9 +6,7 @@
 #include <QString>
 
 /*
- * 在独立线程中编码并保存抓拍图像。
- * VideoWorker 交付的 QImage 拥有独立像素内存，保存期间不引用
- * 视频线程管理的 DRM 缓冲区。
+ * 在独立的工作线程中，将抓拍到的图像编码为 JPEG 图片并保存到本地文件
  */
 class SnapshotWorker : public QObject {
     Q_OBJECT

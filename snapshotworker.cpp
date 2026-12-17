@@ -6,8 +6,7 @@
 #include <QImageWriter>
 
 /*
- * 保存任务通过队列连接进入独立线程。传入的 QImage 已由视频线程深拷贝，
- * JPEG 编码期间不再依赖 DRM 映射或摄像头缓冲区的生命周期。
+ * 在独立的工作线程中，将抓拍到的图像编码为 JPEG 图片并保存到本地文件
  */
 /* 构造图片保存工作对象。 */
 SnapshotWorker::SnapshotWorker(QObject *parent)
@@ -28,8 +27,8 @@ void SnapshotWorker::saveSnapshot(QImage image, QString filePath) {
     /* mkpath() 同时处理 snapshots 等尚不存在的父目录。 */
     const QFileInfo fileInfo(filePath);
     QDir directory;
-    if (!directory.mkpath(fileInfo.absolutePath())) {
-        qWarning().noquote()
+    if (!directory.mkpath(fileInfo.absolutePath())) {   // 创建图片保存目录
+        qWarning().noquote()   
             << QStringLiteral("[Snapshot] FAILED "
                               "reason=create_directory_failed path=%1")
                    .arg(filePath);
@@ -38,9 +37,9 @@ void SnapshotWorker::saveSnapshot(QImage image, QString filePath) {
     }
 
     /* QImageWriter 在当前工作线程内同步完成 JPEG 编码和文件写入。 */
-    QImageWriter writer(filePath, QByteArrayLiteral("jpeg"));
+    QImageWriter writer(filePath, QByteArrayLiteral("jpeg"));   // 将图像编码为 JPEG 格式
     writer.setQuality(90);
-    if (!writer.write(image)) {
+    if (!writer.write(image)) { 
         /* 写入失败可能留下部分文件，删除后避免被误认为有效抓拍。 */
         QFile::remove(filePath);
         const QString detail = writer.errorString().isEmpty()
