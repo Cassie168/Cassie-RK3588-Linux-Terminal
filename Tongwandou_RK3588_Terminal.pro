@@ -7,13 +7,22 @@ QMAKE_CXXFLAGS += -Wall -Wextra
 
 SOURCES += \
     main.cpp \
-    mainwindow.cpp
+    mainwindow.cpp \
+    rgaworker.cpp \
+    videodevice.cpp
 
 HEADERS += \
-    mainwindow.h
+    mainwindow.h \
+    rgaworker.h \
+    videodevice.h
 
 FORMS += \
     mainwindow.ui
+
+# qmake 默认安装路径。
+qnx: target.path = /tmp/$${TARGET}/bin
+else: unix:!android: target.path = /opt/$${TARGET}/bin
+!isEmpty(target.path): INSTALLS += target
 
 LIBS += -ldrm
 
