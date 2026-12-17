@@ -10,6 +10,7 @@ SOURCES += \
     mainwindow.cpp \
     rgaworker.cpp \
     snapshotworker.cpp \
+    videodisplaywidget.cpp \
     videodevice.cpp \
     videoworker.cpp
 
@@ -17,6 +18,7 @@ HEADERS += \
     mainwindow.h \
     rgaworker.h \
     snapshotworker.h \
+    videodisplaywidget.h \
     videodevice.h \
     videoworker.h
 

@@ -12,6 +12,7 @@ class QWidget;
 
 class QThread;
 class SnapshotWorker;
+class VideoDisplayWidget;
 class VideoWorker;
 
 QT_BEGIN_NAMESPACE
@@ -31,6 +32,9 @@ class MainWindow : public QMainWindow {
     ~MainWindow() override;
 
   private slots:
+    /* 接收视频线程发布的 DRM 缓冲区索引。 */
+    void onVideoFrameReady(int index);
+
     /* 接收图片保存线程返回的落盘结果。 */
     void onSnapshotSaved(QString filePath);
     void onSnapshotFailed(QString reason, QString filePath);
@@ -75,6 +79,11 @@ class MainWindow : public QMainWindow {
     /* 创建业务页面共用的顶部标题栏和返回按钮。 */
     QFrame *createAppBar(const QString &title,
                          QPushButton **backButton);
+
+    /* 首页视频模块状态和独立视频页面。 */
+    QLabel *homeVideoStatusValue = nullptr;
+    QWidget *videoPage = nullptr;
+    VideoDisplayWidget *videoDisplayWidget = nullptr;
 
     /* 视频采集与处理线程。 */
     QThread *videoThread = nullptr;

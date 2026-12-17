@@ -1,34 +1,31 @@
 #include "mainwindow.h"
+#include "snapshotworker.h"
 #include "ui_mainwindow.h"
+#include "videodisplaywidget.h"
+#include "videoworker.h"
 
+#include <QDebug>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLabel>
+#include <QMetaObject>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QStackedWidget>
+#include <QThread>
 #include <QVBoxLayout>
 
-#include "snapshotworker.h"
-#include "videoworker.h"
-
-#include <QDebug>
-#include <QMetaObject>
-#include <QThread>
-
-/* 创建主窗口并初始化公共页面框架 */
+/* 创建主窗口、公共页面框架及视频相关工作线程。 */
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow) {
-    /* 先创建 Designer 控件，再用页面栈接管中央区域。 */
+    /* 先创建 Designer 控件，再由页面栈接管主窗口中央区域。 */
     ui->setupUi(this);
-
-    // 隐藏菜单栏和状态栏
     ui->menubar->hide();
     ui->statusbar->hide();
 
-    // 让页面栈接管主窗口中央区域
     setContentsMargins(0, 0, 0, 0);
     resize(1080, 1920);
 
@@ -37,7 +34,7 @@ MainWindow::MainWindow(QWidget *parent)
     /* 图片保存线程串行处理 JPEG 编码和文件写入。 */
     snapshotThread = new QThread(this);
     snapshotWorker = new SnapshotWorker();
-    snapshotWorker->moveToThread(snapshotThread); // 将图片保存对象移到保存线程
+    snapshotWorker->moveToThread(snapshotThread);
 
     /* 线程结束时释放 SnapshotWorker，避免从 UI 线程直接删除跨线程对象。 */
     connect(snapshotThread, &QThread::finished,
@@ -50,15 +47,26 @@ MainWindow::MainWindow(QWidget *parent)
 
     snapshotThread->start();
 
-    videoThread = new QThread(this);
-    videoWorker = new VideoWorker();
-    videoWorker->moveToThread(videoThread);
+    videoThread = new QThread(this);    // 创建一个 Qt 线程对象
+    videoWorker = new VideoWorker();    // 创建一个负责视频处理的对象，此时执行构造函数
+    videoWorker->moveToThread(videoThread); // 将工作对象移动到视频线程
 
     /* 生命周期管理。 */
     connect(videoThread, &QThread::started,
-            videoWorker, &VideoWorker::startWork);
+            videoWorker, &VideoWorker::startWork);  // 当视频线程启动时，执行 VideoWorker 的 startWork() 函数
     connect(videoThread, &QThread::finished,
             videoWorker, &QObject::deleteLater);
+
+    /* UI 接收缓冲区索引，像素仍位于 VideoWorker 管理的 DRM 映射中。 */
+    connect(videoWorker, &VideoWorker::frameReady,
+            this, &MainWindow::onVideoFrameReady);
+
+    /* 绘制完成是 DRM 缓冲区可以被视频线程重新使用的同步点。 */
+    connect(videoDisplayWidget, &VideoDisplayWidget::framePainted,
+            this, [this]() {
+                if (videoWorker)
+                    videoWorker->releaseBackpressure();
+            });
 
     /* 抓拍参数按值进入保存线程，其中 QImage 已拥有独立像素内存。 */
     connect(videoWorker, &VideoWorker::snapshotFrameReady,
@@ -72,13 +80,29 @@ MainWindow::MainWindow(QWidget *parent)
     /* 视频初始化或采集错误回到 UI 线程记录。 */
     connect(videoWorker, &VideoWorker::errorOccurred,
             this, [this](const QString &message) {
+                if (homeVideoStatusValue)
+                    homeVideoStatusValue->setText(QStringLiteral("●  链路异常"));
                 qCritical() << "[Video System] Error:" << message;
             });
 
     videoThread->start();
 }
 
+/* 按视频线程、图片保存线程的顺序停止本阶段后台任务。 */
 MainWindow::~MainWindow() {
+    /*
+     * 切断显示发布并清除指向 DRM 映射的 QImage，再停止视频。
+     * DRM 池保留到 VideoWorker 析构，覆盖 UI 释放外部图像视图的时间窗口。
+     */
+    if (videoWorker) {
+        videoWorker->disableDisplay();
+        disconnect(videoWorker, &VideoWorker::frameReady,
+                   this, &MainWindow::onVideoFrameReady);
+        if (videoDisplayWidget)
+            videoDisplayWidget->clearFrame();
+        videoWorker->releaseBackpressure();
+    }
+
     /* 停止采集时，VideoWorker 会结束尚未完成的抓拍请求。 */
     if (videoThread && videoThread->isRunning()) {
         /* stopWork() 通过原子状态通知视频线程，可从 UI 线程调用。 */
@@ -92,9 +116,12 @@ MainWindow::~MainWindow() {
      * BlockingQueuedConnection 使 flush() 成为保存队列同步点。
      */
     if (snapshotThread && snapshotThread->isRunning()) {
-        QMetaObject::invokeMethod(snapshotWorker,
-                                  "flush",
-                                  Qt::BlockingQueuedConnection);
+        /* 等待已排队的保存任务完成。 */
+        const bool flushed = QMetaObject::invokeMethod(
+            snapshotWorker, "flush", Qt::BlockingQueuedConnection);
+        if (!flushed)
+            qWarning() << "[Snapshot] Failed to flush saver queue during shutdown.";
+
         snapshotThread->quit();
         snapshotThread->wait();
     }
@@ -102,14 +129,46 @@ MainWindow::~MainWindow() {
     delete ui;
 }
 
+/* 将 VideoWorker 发布的 DRM 缓冲区交给独立视频控件绘制。 */
+void MainWindow::onVideoFrameReady(int index) {
+    const VideoFrame *frame = videoWorker->getVideoFrame(index);
+
+    if (!frame || !frame->mapAddr) {
+        videoWorker->releaseBackpressure();
+        return;
+    }
+
+    if (homeVideoStatusValue)
+        homeVideoStatusValue->setText(QStringLiteral("●  链路运行中"));
+
+    /* 视频页隐藏时不保留 DRM 映射引用，立即释放本帧背压。 */
+    if (!pageStack || pageStack->currentWidget() != videoPage || !videoDisplayWidget) {
+        videoWorker->releaseBackpressure();
+        return;
+    }
+
+    /*
+     * 构造外部内存视图；QImage 不复制像素，直到 paintEvent() 完成前
+     * VideoWorker 都会通过背压保持该 DRM 缓冲区不被复用。
+     */
+    const QImage frameView(static_cast<uchar *>(frame->mapAddr),
+                           frame->width,
+                           frame->height,
+                           frame->pitch,
+                           QImage::Format_RGB32);
+
+    videoDisplayWidget->setFrame(frameView);    // 最终将这张图片交给 Qt 显示控件
+}
+
 /* 图片编码和落盘已经完成。 */
-void MainWindow::onSnapshotSaved(QString filePath) {
+void MainWindow::onSnapshotSaved(const QString &filePath) {
     qInfo().noquote()
         << QStringLiteral("[Snapshot] UI saved path=%1").arg(filePath);
 }
 
 /* 显示视频转换或图片保存阶段返回的失败结果。 */
-void MainWindow::onSnapshotFailed(QString reason, QString filePath) {
+void MainWindow::onSnapshotFailed(const QString &reason,
+                                  const QString &filePath) {
     qWarning().noquote()
         << QStringLiteral("[Snapshot] UI failed reason=%1 path=%2")
                .arg(reason, filePath);
@@ -141,6 +200,7 @@ QFrame *MainWindow::createAppBar(const QString &title,
     layout->addWidget(titleLabel);
     layout->addStretch(1);
 
+    /* 调用方保存返回按钮，后续用于连接返回首页的导航动作。 */
     *backButton = back;
     return bar;
 }
@@ -158,7 +218,7 @@ MainWindow::ModuleCard MainWindow::createModuleCard(
 
     /*
      * 内容层负责显示标题和状态，透明按钮覆盖整张卡片。
-     * 用户点击标题、状态或卡片空白位置都能进入对应页面。
+     * 用户点击标题、状态或卡片空白位置都能进入对应业务页面。
      */
     QGridLayout *stackLayout = new QGridLayout(frame);
     stackLayout->setContentsMargins(0, 0, 0, 0);
@@ -209,16 +269,17 @@ MainWindow::ModuleCard MainWindow::createModuleCard(
     return ModuleCard{ frame, button, statusLabel };
 }
 
-/* 创建页面栈和系统首页。 */
+/* 创建系统首页、视频页面和两者共用的页面栈。 */
 void MainWindow::initPages() {
     /* 页面切换只改变当前显示内容，不负责业务线程的启动和停止。 */
-    pageStack = new QStackedWidget(this); // 能够管理多个页面的容器，同一时间只显示其中一个页面
+    pageStack = new QStackedWidget(this);
     setCentralWidget(pageStack);
 
     /* 定义系统首页和后续业务页面共用的基础风格。 */
     const QString pageStyle = QStringLiteral(
         "QStackedWidget { background: #fffdfb; }"
-        "QWidget#homePage { background: #fffdfb; color: #252322; }"
+        "QWidget#homePage, QWidget#videoPage "
+        "{ background: #fffdfb; color: #252322; }"
         "QScrollArea { background: transparent; border: none; }"
         "QScrollBar:vertical { background: #f4ece7; width: 16px; margin: 0; }"
         "QScrollBar::handle:vertical { background: #d7b7a8; "
@@ -258,7 +319,7 @@ void MainWindow::initPages() {
         "font-size: 31px; font-weight: 700;"));
 
     QLabel *brandTitle = new QLabel(
-        QStringLiteral("wmk  |  RK3588 嵌入式终端"));
+        QStringLiteral("铜豌豆  |  RK3588 嵌入式终端"));
     brandTitle->setStyleSheet(QStringLiteral(
         "color: #252322; font-size: 38px; font-weight: 600;"));
 
@@ -299,8 +360,7 @@ void MainWindow::initPages() {
         "color: #202124; font-size: 48px; font-weight: 600;"));
 
     QLabel *homeSubtitle = new QLabel(QStringLiteral(
-        "主界面和页面栈已经建立，后续将依次接入视频、感知、"
-        "内存监控和线程调度模块。"));
+        "视频、内存、感知与线程调度统一监控，各模块独立进入。"));
     homeSubtitle->setWordWrap(true);
     homeSubtitle->setSizePolicy(QSizePolicy::Ignored,
                                 QSizePolicy::Preferred);
@@ -311,45 +371,82 @@ void MainWindow::initPages() {
     homeLayout->addWidget(homeTitle);
     homeLayout->addWidget(homeSubtitle);
 
-    QFrame *frameworkPanel = new QFrame();
-    frameworkPanel->setStyleSheet(QStringLiteral(
-        "QFrame { background: #fff3ed; border: 1px solid #f0d4c7; "
-        "border-radius: 12px; }"));
+    /* 第一个业务模块接入后，用正式模块卡片替换框架阶段说明。 */
+    const ModuleCard videoCard = createModuleCard(
+        QStringLiteral("零拷贝视频链路"),
+        QStringLiteral("初始化中"));
+    homeVideoStatusValue = videoCard.statusLabel;
 
-    QVBoxLayout *frameworkLayout = new QVBoxLayout(frameworkPanel);
-    frameworkLayout->setContentsMargins(28, 24, 28, 24);
-    frameworkLayout->setSpacing(12);
-
-    QLabel *frameworkTitle = new QLabel(QStringLiteral("当前阶段"));
-    frameworkTitle->setStyleSheet(QStringLiteral(
-        "color: #302d2b; font-size: 30px; font-weight: 600; "
-        "background: transparent;"));
-
-    QLabel *frameworkText = new QLabel(QStringLiteral(
-        "系统首页、页面栈和通用页面组件已经完成。"
-        "业务页面和工作线程将在对应模块中加入。"));
-    frameworkText->setWordWrap(true);
-    frameworkText->setStyleSheet(QStringLiteral(
-        "color: #4c403a; font-size: 24px; background: transparent;"));
-
-    frameworkLayout->addWidget(frameworkTitle);
-    frameworkLayout->addWidget(frameworkText);
-    homeLayout->addWidget(frameworkPanel);
+    QGridLayout *moduleGrid = new QGridLayout();
+    moduleGrid->setContentsMargins(0, 0, 0, 0);
+    moduleGrid->setHorizontalSpacing(22);
+    moduleGrid->setVerticalSpacing(22);
+    moduleGrid->addWidget(videoCard.frame, 0, 0);
+    homeLayout->addLayout(moduleGrid);
 
     QLabel *homeNote = new QLabel(QStringLiteral(
         "页面切换只改变显示，业务任务由各自的工作线程持续处理。"));
     homeNote->setWordWrap(true);
     homeNote->setStyleSheet(QStringLiteral(
         "color: #6f625b; background: #faf3ef; "
-        "border-left: 5px solid #dd3817; "
+        "border-left: 5px solid #ef5a3c; "
         "font-size: 22px; padding: 16px 20px;"));
 
     homeLayout->addWidget(homeNote);
     homeLayout->addStretch(1);
 
+    /* 创建独立视频页面，画面不再绘制到整个 MainWindow。 */
+    videoPage = new QWidget(pageStack);
+    videoPage->setObjectName(QStringLiteral("videoPage"));
+    QVBoxLayout *videoLayout = new QVBoxLayout(videoPage);
+    videoLayout->setContentsMargins(0, 0, 0, 0);
+    videoLayout->setSpacing(0);
+
+    QPushButton *videoBackButton = nullptr;
+    videoLayout->addWidget(createAppBar(QStringLiteral("零拷贝视频链路"),
+                                        &videoBackButton));
+
+    /* 只有该控件持有当前 DRM 映射视图，避免视频覆盖其他页面。 */
+    videoDisplayWidget = new VideoDisplayWidget(videoPage);
+    videoDisplayWidget->setMinimumHeight(600);
+    videoLayout->addWidget(videoDisplayWidget, 1);
+
+    QLabel *pipelineLabel = new QLabel(QStringLiteral(
+        "V4L2 采集  →  DMA-BUF 共享  →  RGA 转换  →  DRM 显示"));
+    pipelineLabel->setAlignment(Qt::AlignCenter);
+    pipelineLabel->setFixedHeight(112);
+    pipelineLabel->setStyleSheet(QStringLiteral(
+        "color: #9c422f; background: white; border-top: 1px solid #eaded8; "
+        "font-size: 27px; font-weight: 600;"));
+    videoLayout->addWidget(pipelineLabel);
+
+    pageStack->addWidget(videoPage);
+
+    connect(videoCard.button, &QPushButton::clicked, this, [this]() {
+        pageStack->setCurrentWidget(videoPage);
+    });
+    connect(videoBackButton, &QPushButton::clicked, this, [this]() {
+        pageStack->setCurrentWidget(homePage);
+    });
+
+    /*
+     * 离开视频页时立即丢弃非拥有型 QImage，并解除可能尚未收到
+     * framePainted() 的背压，防止采集线程因页面切换停滞。
+     */
+    connect(pageStack, &QStackedWidget::currentChanged, this, [this](int) {
+        if (pageStack->currentWidget() == videoPage)
+            return;
+
+        if (videoDisplayWidget)
+            videoDisplayWidget->clearFrame();
+        if (videoWorker)
+            videoWorker->releaseBackpressure();
+    });
+
     homeScroll->setWidget(homeContent);
     homePageLayout->addWidget(homeScroll, 1);
 
-    pageStack->addWidget(homePage);        // 将 homePage 这个首页对象添加到 pageStack 中
-    pageStack->setCurrentWidget(homePage); // 表示当前显示首页
+    /* 首页和视频页共用同一页面栈，启动后默认显示首页。 */
+    pageStack->addWidget(homePage);
+    pageStack->setCurrentWidget(homePage);
 }
