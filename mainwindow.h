@@ -36,8 +36,8 @@ class MainWindow : public QMainWindow {
     void onVideoFrameReady(int index);
 
     /* 接收图片保存线程返回的落盘结果。 */
-    void onSnapshotSaved(QString filePath);
-    void onSnapshotFailed(QString reason, QString filePath);
+    void onSnapshotSaved(const QString &filePath);
+    void onSnapshotFailed(const QString &reason, const QString &filePath);
 
   private:
     /*
