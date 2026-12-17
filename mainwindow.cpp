@@ -129,8 +129,9 @@ MainWindow::~MainWindow() {
     delete ui;
 }
 
-/* 将 VideoWorker 发布的 DRM 缓冲区交给独立视频控件绘制。 */
+/* 将 VideoWorker 发布的 DRM 缓冲区交给独立视频控件绘制*/
 void MainWindow::onVideoFrameReady(int index) {
+    // 根据传递过来的索引，获取对应的缓冲区信息
     const VideoFrame *frame = videoWorker->getVideoFrame(index);
 
     if (!frame || !frame->mapAddr) {
@@ -148,10 +149,9 @@ void MainWindow::onVideoFrameReady(int index) {
     }
 
     /*
-     * 构造外部内存视图；QImage 不复制像素，直到 paintEvent() 完成前
-     * VideoWorker 都会通过背压保持该 DRM 缓冲区不被复用。
+     * 让 Qt 能够直接读取 DRM 缓冲区中的图像
      */
-    const QImage frameView(static_cast<uchar *>(frame->mapAddr),
+    const QImage frameView(static_cast<uchar *>(frame->mapAddr),    // DRM 缓冲区映射后的虚拟地址
                            frame->width,
                            frame->height,
                            frame->pitch,
