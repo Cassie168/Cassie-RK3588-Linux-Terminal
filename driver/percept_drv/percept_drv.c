@@ -66,13 +66,76 @@ module_param(debounce_ms, uint, 0644);
 MODULE_PARM_DESC(debounce_ms,
                  "stable-high time before accepting the next trigger (ms)");
 
-/* 2. GPIO 中断和释放消抖。 */
+/* 2. GPIO 中断和释放消抖 */
+/* 延迟消抖工作函数 */
 static void percept_rearm_work(struct work_struct *work) {
-    /* TODO：步骤 2.5 填写 */
+    struct percept_dev *dev =
+        container_of(to_delayed_work(work), struct percept_dev, rearm_work);
+    unsigned long flags;
+
+    /* 延迟结束后仍然是低电平，说明 GPIO 尚未稳定释放。 */
+    if (gpio_get_value(dev->gpio_num) == 0)
+        return;
+
+    spin_lock_irqsave(&dev->state_lock, flags);
+    if (!dev->armed)
+        dev->armed = true;
+    spin_unlock_irqrestore(&dev->state_lock, flags);
 }
 
+/* GPIO 中断处理函数 */
 static irqreturn_t percept_irq_handler(int irq, void *dev_id) {
-    /* TODO：步骤 2.5 填写 */
+    struct percept_dev *dev = dev_id;
+    unsigned long flags;
+    bool notify_reader = false;     // 是否需要唤醒读取者
+    bool schedule_rearm = false;    // 是否需要启动释放消抖
+    int level;
+
+    (void)irq;
+
+    level = gpio_get_value(dev->gpio_num);
+
+    // 自旋锁
+    spin_lock_irqsave(&dev->state_lock, flags); 
+
+    if (level == 0) {
+        /*
+         * GPIO 下降沿表示发生触发。
+         * 只有 armed=true 时才生成新事件，避免同一次接地
+         * 过程中的抖动被重复上报。
+         */
+        if (dev->armed) {
+            dev->armed = false; // 防止后续重复触发
+            /*
+             * event_pending 是单槽事件，不累计未读取期间的重复下降沿；
+             * armed=false 同时阻止同一次低电平抖动再次写入该槽。
+             */
+            WRITE_ONCE(dev->event_pending, true);   // 记录当前存在一个尚未被用户态读取的事件
+            notify_reader = true;
+        }
+    } else if (!dev->armed) {
+        /*
+         * GPIO 上升沿表示触发已经释放。
+         * 上升沿启动释放消抖，稳定后重新接收下降沿。
+         */
+        schedule_rearm = true;
+    }
+    spin_unlock_irqrestore(&dev->state_lock, flags);
+
+    /*
+     * 延迟工作调度和等待队列唤醒放在自旋锁外执行，
+     * 避免不必要地延长临界区。
+     */
+    if (schedule_rearm) {
+        /* 新的上升沿会重置延迟，高电平持续达到窗口后重新 armed。 */
+        mod_delayed_work(system_wq, &dev->rearm_work,
+                         msecs_to_jiffies(READ_ONCE(debounce_ms)));
+    }
+
+    if (notify_reader)
+        wake_up_interruptible_poll(&dev->read_wait,
+                                   EPOLLIN | EPOLLRDNORM);
+
     return IRQ_HANDLED;
 }
 
