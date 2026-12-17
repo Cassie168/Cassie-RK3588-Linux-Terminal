@@ -10,13 +10,15 @@ SOURCES += \
     mainwindow.cpp \
     rgaworker.cpp \
     snapshotworker.cpp \
-    videodevice.cpp
+    videodevice.cpp \
+    videoworker.cpp
 
 HEADERS += \
     mainwindow.h \
     rgaworker.h \
     snapshotworker.h \
-    videodevice.h
+    videodevice.h \
+    videoworker.h
 
 FORMS += \
     mainwindow.ui
