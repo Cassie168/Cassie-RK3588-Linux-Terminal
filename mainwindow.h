@@ -10,30 +10,40 @@ class QPushButton;
 class QStackedWidget;
 class QWidget;
 
+class QThread;
+class SnapshotWorker;
+class VideoWorker;
+
 QT_BEGIN_NAMESPACE
+
 namespace Ui {
-    class MainWindow;
+class MainWindow;
 }
+
 QT_END_NAMESPACE
 
 // 负责初始化窗口以及界面控件
-class MainWindow : public QMainWindow
-{
+class MainWindow : public QMainWindow {
     Q_OBJECT
 
-public:
+  public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-private:
+  private slots:
+    /* 接收图片保存线程返回的落盘结果。 */
+    void onSnapshotSaved(QString filePath);
+    void onSnapshotFailed(QString reason, QString filePath);
+
+  private:
     /*
      * 模块卡片同时保存容器、点击按钮和状态标签。
      * 后续模块分别使用它们完成首页布局、页面导航和状态更新。
      */
     struct ModuleCard {
-        QFrame *frame = nullptr;    // 加入首页网格布局
-        QPushButton *button = nullptr;  // 建立页面跳转连接
-        QLabel *statusLabel = nullptr;  // 由对应模块更新运行状态
+        QFrame *frame = nullptr;       // 加入首页网格布局
+        QPushButton *button = nullptr; // 建立页面跳转连接
+        QLabel *statusLabel = nullptr; // 由对应模块更新运行状态
     };
 
     /* Qt Designer 自动生成的界面对象。 */
@@ -52,8 +62,8 @@ private:
                    └── 其他控件
     */
     /* 系统首页和后续业务页面共用一个页面栈。 */
-    QStackedWidget *pageStack = nullptr;    // 用来够管理多个页面的容器，同一时间只显示其中一个页面
-    QWidget *homePage = nullptr;    // 页面
+    QStackedWidget *pageStack = nullptr; // 用来够管理多个页面的容器，同一时间只显示其中一个页面
+    QWidget *homePage = nullptr;         // 页面
 
     /* 创建系统首页和页面栈。 */
     void initPages();
@@ -65,6 +75,14 @@ private:
     /* 创建业务页面共用的顶部标题栏和返回按钮。 */
     QFrame *createAppBar(const QString &title,
                          QPushButton **backButton);
+
+    /* 视频采集与处理线程。 */
+    QThread *videoThread = nullptr;
+    VideoWorker *videoWorker = nullptr;
+
+    /* JPEG 编码与文件保存线程。 */
+    QThread *snapshotThread = nullptr;
+    SnapshotWorker *snapshotWorker = nullptr;
 };
 
 #endif // MAINWINDOW_H

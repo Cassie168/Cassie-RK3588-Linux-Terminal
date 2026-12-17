@@ -11,6 +11,13 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
+#include "snapshotworker.h"
+#include "videoworker.h"
+
+#include <QDebug>
+#include <QMetaObject>
+#include <QThread>
+
 /* 创建主窗口并初始化公共页面框架 */
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow) {
@@ -26,11 +33,86 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1080, 1920);
 
     initPages();
+
+    /* 图片保存线程串行处理 JPEG 编码和文件写入。 */
+    snapshotThread = new QThread(this);
+    snapshotWorker = new SnapshotWorker();
+    snapshotWorker->moveToThread(snapshotThread); // 将图片保存对象移到保存线程
+
+    /* 线程结束时释放 SnapshotWorker，避免从 UI 线程直接删除跨线程对象。 */
+    connect(snapshotThread, &QThread::finished,
+            snapshotWorker, &QObject::deleteLater);
+    /* 只有编码和落盘完成后，UI 才更新最近一次抓拍结果。 */
+    connect(snapshotWorker, &SnapshotWorker::snapshotSaved,
+            this, &MainWindow::onSnapshotSaved);
+    connect(snapshotWorker, &SnapshotWorker::snapshotFailed,
+            this, &MainWindow::onSnapshotFailed);
+
+    snapshotThread->start();
+
+    videoThread = new QThread(this);
+    videoWorker = new VideoWorker();
+    videoWorker->moveToThread(videoThread);
+
+    /* 生命周期管理。 */
+    connect(videoThread, &QThread::started,
+            videoWorker, &VideoWorker::startWork);
+    connect(videoThread, &QThread::finished,
+            videoWorker, &QObject::deleteLater);
+
+    /* 抓拍参数按值进入保存线程，其中 QImage 已拥有独立像素内存。 */
+    connect(videoWorker, &VideoWorker::snapshotFrameReady,
+            snapshotWorker, &SnapshotWorker::saveSnapshot,
+            Qt::QueuedConnection);
+
+    /* 帧转换阶段失败时不会进入保存线程，直接复用统一的失败展示入口。 */
+    connect(videoWorker, &VideoWorker::snapshotFailed,
+            this, &MainWindow::onSnapshotFailed);
+
+    /* 视频初始化或采集错误回到 UI 线程记录。 */
+    connect(videoWorker, &VideoWorker::errorOccurred,
+            this, [this](const QString &message) {
+                qCritical() << "[Video System] Error:" << message;
+            });
+
+    videoThread->start();
 }
 
-/* 当前阶段没有业务线程，Qt 会按父子关系释放全部页面控件。 */
 MainWindow::~MainWindow() {
+    /* 停止采集时，VideoWorker 会结束尚未完成的抓拍请求。 */
+    if (videoThread && videoThread->isRunning()) {
+        /* stopWork() 通过原子状态通知视频线程，可从 UI 线程调用。 */
+        videoWorker->stopWork();
+        videoThread->quit();
+        videoThread->wait();
+    }
+
+    /*
+     * 视频停止后不会再产生新的保存任务。
+     * BlockingQueuedConnection 使 flush() 成为保存队列同步点。
+     */
+    if (snapshotThread && snapshotThread->isRunning()) {
+        QMetaObject::invokeMethod(snapshotWorker,
+                                  "flush",
+                                  Qt::BlockingQueuedConnection);
+        snapshotThread->quit();
+        snapshotThread->wait();
+    }
+
     delete ui;
+}
+
+/* 图片编码和落盘已经完成。 */
+void MainWindow::onSnapshotSaved(QString filePath) {
+    qInfo().noquote()
+        << QStringLiteral("[Snapshot] UI saved path=%1").arg(filePath);
+}
+
+/* 显示视频转换或图片保存阶段返回的失败结果。 */
+void MainWindow::onSnapshotFailed(QString reason, QString filePath) {
+    qWarning().noquote()
+        << QStringLiteral("[Snapshot] UI failed reason=%1 path=%2")
+               .arg(reason, filePath);
 }
 
 /* 创建业务页面共用的顶部标题栏。 */
@@ -130,7 +212,7 @@ MainWindow::ModuleCard MainWindow::createModuleCard(
 /* 创建页面栈和系统首页。 */
 void MainWindow::initPages() {
     /* 页面切换只改变当前显示内容，不负责业务线程的启动和停止。 */
-    pageStack = new QStackedWidget(this);   // 能够管理多个页面的容器，同一时间只显示其中一个页面
+    pageStack = new QStackedWidget(this); // 能够管理多个页面的容器，同一时间只显示其中一个页面
     setCentralWidget(pageStack);
 
     /* 定义系统首页和后续业务页面共用的基础风格。 */
@@ -268,6 +350,6 @@ void MainWindow::initPages() {
     homeScroll->setWidget(homeContent);
     homePageLayout->addWidget(homeScroll, 1);
 
-    pageStack->addWidget(homePage);     // 将 homePage 这个首页对象添加到 pageStack 中
-    pageStack->setCurrentWidget(homePage);  // 表示当前显示首页
+    pageStack->addWidget(homePage);        // 将 homePage 这个首页对象添加到 pageStack 中
+    pageStack->setCurrentWidget(homePage); // 表示当前显示首页
 }
