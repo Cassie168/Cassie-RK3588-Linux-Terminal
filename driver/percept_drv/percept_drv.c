@@ -151,7 +151,7 @@ static int percept_open(struct inode *inode, struct file *filp) {
      * opened 由 0 修改为 1 表示成功占用设备
      * 原值非 0 表示设备已经被其他读取者打开
      */
-    if (atomic_cmpxchg(&dev->opened, 0, 1) != 0)  // CAS 操作
+    if (atomic_cmpxchg(&dev->opened, 0, 1) != 0) // CAS 操作
         return -EBUSY;
 
     filp->private_data = dev;
@@ -211,7 +211,7 @@ static ssize_t percept_read(struct file *filp, char __user *buf, size_t count,
         /*
          * 阻塞读取在等待队列中休眠。
          * GPIO 中断产生事件时，进程会被唤醒。
-         * 
+         *
          * 当条件不满足时，让当前线程进入等待队列休眠，直到条件满足或者收到可中断等待的信号
          */
         ret = wait_event_interruptible(dev->read_wait, READ_ONCE(dev->event_pending));
@@ -285,12 +285,165 @@ static const struct file_operations percept_fops = {
 
 /* 4. platform_driver 生命周期。 */
 static int percept_probe(struct platform_device *pdev) {
-    /* TODO：步骤 2.7 申请硬件和字符设备资源 */
+    struct percept_dev *dev;
+    int initial_level;
+    int ret;
+
+    /* 1. 分配并初始化设备私有数据。 */
+    dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+    if (!dev)
+        return -ENOMEM;
+
+    spin_lock_init(&dev->state_lock);
+    mutex_init(&dev->read_lock);
+    init_waitqueue_head(&dev->read_wait);
+    INIT_DELAYED_WORK(&dev->rearm_work, percept_rearm_work);
+    atomic_set(&dev->opened, 0);
+
+    /* 2. 解析 percept-gpio，并将引脚配置为输入。 */
+    dev->gpio_num = of_get_named_gpio(pdev->dev.of_node, "percept-gpio", 0);
+    if (dev->gpio_num < 0) {
+        ret = dev->gpio_num;
+        dev_err(&pdev->dev, "failed to get percept-gpio: %d\n", ret);
+        goto free_dev;
+    }
+
+    ret = gpio_request(dev->gpio_num, "percept-gpio");
+    if (ret) {
+        dev_err(&pdev->dev, "failed to request GPIO %d: %d\n",
+                dev->gpio_num, ret);
+        goto free_dev;
+    }
+
+    ret = gpio_direction_input(dev->gpio_num);
+    if (ret) {
+        dev_err(&pdev->dev, "failed to configure GPIO %d as input: %d\n",
+                dev->gpio_num, ret);
+        goto free_gpio;
+    }
+
+    /*
+     * 根据驱动加载时的 GPIO 电平设置初始状态。
+     * 高电平表示引脚已经释放，可以接收下一次接地触发。
+     */
+    initial_level = gpio_get_value(dev->gpio_num);
+    /* 加载时若引脚已经为低，不把现有电平误报为一次新下降沿。 */
+    dev->armed = initial_level != 0;
+
+    dev->irq_num = gpio_to_irq(dev->gpio_num);
+    if (dev->irq_num < 0) {
+        ret = dev->irq_num;
+        dev_err(&pdev->dev, "failed to map GPIO %d to IRQ: %d\n",
+                dev->gpio_num, ret);
+        goto free_gpio;
+    }
+
+    /*
+     * 3. 注册 GPIO 中断。
+     * 同时监听下降沿和上升沿：
+     * 下降沿产生触发事件，上升沿启动释放消抖。
+     */
+    ret = request_irq(dev->irq_num, percept_irq_handler,
+                      IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
+                      DRIVER_NAME, dev);
+    if (ret) {
+        dev_err(&pdev->dev, "failed to request IRQ %d: %d\n",
+                dev->irq_num, ret);
+        goto free_gpio;
+    }
+
+    /* 4. 注册字符设备号和 cdev。 */
+    ret = alloc_chrdev_region(&dev->devid, 0, 1, DRIVER_NAME);
+    if (ret) {
+        dev_err(&pdev->dev, "failed to allocate device number: %d\n", ret);
+        goto free_irq;
+    }
+
+    cdev_init(&dev->cdev, &percept_fops);
+    dev->cdev.owner = THIS_MODULE;
+    ret = cdev_add(&dev->cdev, dev->devid, 1);
+    if (ret) {
+        dev_err(&pdev->dev, "failed to add cdev: %d\n", ret);
+        goto unregister_devid;
+    }
+
+    /* 5. 创建设备类和 /dev/percept_ctrl 节点。 */
+    dev->class = class_create(THIS_MODULE, CLASS_NAME);
+    if (IS_ERR(dev->class)) {
+        ret = PTR_ERR(dev->class);
+        dev->class = NULL;
+        dev_err(&pdev->dev, "failed to create device class: %d\n", ret);
+        goto del_cdev;
+    }
+
+    dev->device = device_create(dev->class, &pdev->dev, dev->devid, dev,
+                                PERCEPT_DEVICE_NAME);
+    if (IS_ERR(dev->device)) {
+        ret = PTR_ERR(dev->device);
+        dev->device = NULL;
+        dev_err(&pdev->dev, "failed to create device node: %d\n", ret);
+        goto destroy_class;
+    }
+
+    /*
+     * 6. 保存设备私有数据，remove() 通过 platform_get_drvdata()
+     * 重新取得这个对象。
+     */
+    platform_set_drvdata(pdev, dev);
+    dev_info(&pdev->dev,
+             "ready: /dev/%s gpio=%d irq=%d debounce_ms=%u armed=%u\n",
+             PERCEPT_DEVICE_NAME, dev->gpio_num, dev->irq_num,
+             READ_ONCE(debounce_ms), READ_ONCE(dev->armed));
     return 0;
+
+destroy_class:
+    /* 以下标签严格按已成功申请资源的逆序展开。 */
+    class_destroy(dev->class);
+del_cdev:
+    cdev_del(&dev->cdev);
+unregister_devid:
+    unregister_chrdev_region(dev->devid, 1);
+free_irq:
+    free_irq(dev->irq_num, dev);
+    cancel_delayed_work_sync(&dev->rearm_work);
+free_gpio:
+    gpio_free(dev->gpio_num);
+free_dev:
+    kfree(dev);
+    return ret;
 }
 
+/* 撤销用户态入口，停止中断和延迟工作，再释放设备资源。 */
 static int percept_remove(struct platform_device *pdev) {
-    /* TODO：步骤 2.8 反向释放资源 */
+    struct percept_dev *dev = platform_get_drvdata(pdev);
+
+    if (!dev)
+        return 0;
+
+    /*
+     * 删除设备节点和字符设备，阻止用户态继续通过
+     * /dev/percept_ctrl 打开该设备。
+     */
+    device_destroy(dev->class, dev->devid);
+    cdev_del(&dev->cdev);
+
+    /*
+     * 先释放 IRQ，确保中断处理函数不会继续运行，
+     * 再取消尚未执行或正在执行的释放消抖工作。
+     */
+    free_irq(dev->irq_num, dev);
+    cancel_delayed_work_sync(&dev->rearm_work);
+    gpio_free(dev->gpio_num);
+
+    /* 释放剩余的字符设备资源。 */
+    class_destroy(dev->class);
+    unregister_chrdev_region(dev->devid, 1);
+
+    platform_set_drvdata(pdev, NULL);
+
+    dev_info(&pdev->dev, "removed\n");
+
+    kfree(dev);
     return 0;
 }
 
@@ -299,17 +452,19 @@ static const struct of_device_id percept_of_match[] = {
     { .compatible = "atk,percept-trigger" },
     {}
 };
+MODULE_DEVICE_TABLE(of, percept_of_match);
 
 static struct platform_driver percept_driver = {
     .probe = percept_probe,
     .remove = percept_remove,
     .driver = {
-        .name = "percept_drv",
+        .name = DRIVER_NAME,
         .of_match_table = percept_of_match,
     },
 };
-
 module_platform_driver(percept_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Tongwandou");
+MODULE_AUTHOR("wmk");
+MODULE_DESCRIPTION("Debounced active-low GPIO trigger driver");
+MODULE_VERSION("1.0.0");
