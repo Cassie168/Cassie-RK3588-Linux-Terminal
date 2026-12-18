@@ -5,7 +5,9 @@
 #include "videodisplaywidget.h"
 #include "videoworker.h"
 
+#include <QDateTime>
 #include <QDebug>
+#include <QDir>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -18,6 +20,13 @@
 #include <QStackedWidget>
 #include <QThread>
 #include <QVBoxLayout>
+
+namespace {
+
+constexpr char kSnapshotDirectory[] = "snapshots";
+constexpr char kSnapshotTimeFormat[] = "yyyyMMdd_HHmmss_zzz";
+
+} // namespace
 
 /* 创建主窗口、公共页面框架及视频相关工作线程。 */
 MainWindow::MainWindow(QWidget *parent)
@@ -186,6 +195,51 @@ void MainWindow::onVideoFrameReady(int index) {
                            QImage::Format_RGB32);
 
     videoDisplayWidget->setFrame(frameView); // 最终将这张图片交给 Qt 显示控件
+}
+
+/* 感知触发槽函数：向视频流水线提交一次抓拍请求。 */
+void MainWindow::onPerceptTriggered() {
+    const QDateTime triggeredAt = QDateTime::currentDateTime();
+
+    /* 毫秒级时间戳降低连续触发时文件名冲突的概率。 */
+    const QString fileName = QStringLiteral("percept_%1.jpg")
+                                 .arg(triggeredAt.toString(
+                                     QString::fromLatin1(kSnapshotTimeFormat)));
+    const QString outputPath = QDir::current().absoluteFilePath(
+        QStringLiteral("%1/%2")
+            .arg(QString::fromLatin1(kSnapshotDirectory), fileName));
+
+    /* 请求结果区分已接受、已有任务和视频不可用。 */
+    const VideoWorker::SnapshotRequestResult result = videoWorker->requestSnapshot(outputPath);
+
+    switch (result) {
+    case VideoWorker::SnapshotRequestResult::Accepted:
+        qInfo().noquote()
+            << QStringLiteral("[Snapshot] REQUEST path=%1").arg(outputPath);
+        break;
+    case VideoWorker::SnapshotRequestResult::Busy:
+        /* 已有请求，本次触发不排队。 */
+        qWarning().noquote()
+            << QStringLiteral("[Snapshot] FAILED reason=snapshot_busy path=%1")
+                   .arg(outputPath);
+        break;
+    case VideoWorker::SnapshotRequestResult::VideoUnavailable:
+        /* 视频未运行，无法抓拍。 */
+        qWarning().noquote()
+            << QStringLiteral("[Snapshot] FAILED reason=video_unavailable path=%1")
+                   .arg(outputPath);
+        break;
+    }
+}
+
+/* 触发设备打开成功后记录设备已经就绪 */
+void MainWindow::onPerceptReady() {
+    qInfo() << "[Percept System] Device ready.";
+}
+
+/* 记录触发设备错误 */
+void MainWindow::onPerceptError(const QString errorMessage) {
+    qCritical().noquote() << "[Percept System] Error:" << errorMessage;
 }
 
 /* 图片编码和落盘已经完成。 */
