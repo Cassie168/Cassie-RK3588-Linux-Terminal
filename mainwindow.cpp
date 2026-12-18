@@ -8,14 +8,18 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
 #include <QMetaObject>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSize>
 #include <QSizePolicy>
 #include <QStackedWidget>
 #include <QThread>
@@ -200,6 +204,13 @@ void MainWindow::onVideoFrameReady(int index) {
 /* 感知触发槽函数：向视频流水线提交一次抓拍请求。 */
 void MainWindow::onPerceptTriggered() {
     const QDateTime triggeredAt = QDateTime::currentDateTime();
+    if (lastTriggerTimeValue)
+        lastTriggerTimeValue->setText(
+            triggeredAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    if (perceptStateValue)
+        perceptStateValue->setText(QStringLiteral("正在提交抓拍请求"));
+    if (homePerceptStatusValue)
+        homePerceptStatusValue->setText(QStringLiteral("●  正在抓拍"));
 
     /* 毫秒级时间戳降低连续触发时文件名冲突的概率。 */
     const QString fileName = QStringLiteral("percept_%1.jpg")
@@ -209,22 +220,33 @@ void MainWindow::onPerceptTriggered() {
         QStringLiteral("%1/%2")
             .arg(QString::fromLatin1(kSnapshotDirectory), fileName));
 
-    /* 请求结果区分已接受、已有任务和视频不可用。 */
-    const VideoWorker::SnapshotRequestResult result = videoWorker->requestSnapshot(outputPath);
+    /* 请求结果区分已接受、已有任务和视频不可用，界面据此同步状态。 */
+    const VideoWorker::SnapshotRequestResult result =
+        videoWorker->requestSnapshot(outputPath);
 
     switch (result) {
     case VideoWorker::SnapshotRequestResult::Accepted:
+        if (perceptStateValue)
+            perceptStateValue->setText(QStringLiteral("已触发，等待视频帧"));
         qInfo().noquote()
             << QStringLiteral("[Snapshot] REQUEST path=%1").arg(outputPath);
         break;
     case VideoWorker::SnapshotRequestResult::Busy:
         /* 已有请求，本次触发不排队。 */
+        if (perceptStateValue)
+            perceptStateValue->setText(QStringLiteral("抓拍失败：已有请求正在处理"));
+        if (homePerceptStatusValue)
+            homePerceptStatusValue->setText(QStringLiteral("●  请求忙"));
         qWarning().noquote()
             << QStringLiteral("[Snapshot] FAILED reason=snapshot_busy path=%1")
                    .arg(outputPath);
         break;
     case VideoWorker::SnapshotRequestResult::VideoUnavailable:
         /* 视频未运行，无法抓拍。 */
+        if (perceptStateValue)
+            perceptStateValue->setText(QStringLiteral("抓拍失败：视频不可用"));
+        if (homePerceptStatusValue)
+            homePerceptStatusValue->setText(QStringLiteral("●  视频不可用"));
         qWarning().noquote()
             << QStringLiteral("[Snapshot] FAILED reason=video_unavailable path=%1")
                    .arg(outputPath);
@@ -232,27 +254,76 @@ void MainWindow::onPerceptTriggered() {
     }
 }
 
-/* 触发设备打开成功后记录设备已经就绪 */
+/* 触发设备打开成功后，将感知模块切换为等待事件状态。 */
 void MainWindow::onPerceptReady() {
-    qInfo() << "[Percept System] Device ready.";
+    if (perceptDeviceStatusValue)
+        perceptDeviceStatusValue->setText(QStringLiteral("在线"));
+    if (perceptStateValue)
+        perceptStateValue->setText(QStringLiteral("等待 GPIO 触发"));
+    if (homePerceptStatusValue)
+        homePerceptStatusValue->setText(QStringLiteral("●  等待触发"));
 }
 
-/* 记录触发设备错误 */
+/* 显示触发设备错误。 */
 void MainWindow::onPerceptError(const QString errorMessage) {
+    if (perceptDeviceStatusValue)
+        perceptDeviceStatusValue->setText(QStringLiteral("异常"));
+    if (perceptStateValue)
+        perceptStateValue->setText(errorMessage);
+    if (homePerceptStatusValue)
+        homePerceptStatusValue->setText(QStringLiteral("●  设备异常"));
+
     qCritical().noquote() << "[Percept System] Error:" << errorMessage;
 }
 
-/* 图片编码和落盘已经完成。 */
-void MainWindow::onSnapshotSaved(const QString &filePath) {
+/* 更新最近一次抓拍信息，并从已落盘文件生成界面预览。 */
+void MainWindow::onSnapshotSaved(QString filePath) {
+    const QDateTime savedAt = QDateTime::currentDateTime();
+    if (perceptStateValue)
+        perceptStateValue->setText(QStringLiteral("抓拍保存成功"));
+    if (lastSnapshotTimeValue)
+        lastSnapshotTimeValue->setText(
+            savedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    if (lastSnapshotPathValue)
+        lastSnapshotPathValue->setText(filePath);
+    if (homePerceptStatusValue)
+        homePerceptStatusValue->setText(QStringLiteral("●  等待触发"));
+
+    /* 从最终文件重新加载预览，同时验证保存路径可被界面侧正常读取。 */
+    if (lastSnapshotPreview) {
+        const QPixmap pixmap(filePath);
+        if (!pixmap.isNull()) {
+            lastSnapshotPreview->setPixmap(
+                pixmap.scaled(QSize(540, 960),
+                              Qt::KeepAspectRatio,
+                              Qt::SmoothTransformation));
+        } else {
+            lastSnapshotPreview->setText(
+                QStringLiteral("图片已保存，但预览加载失败\n%1")
+                    .arg(QFileInfo(filePath).fileName()));
+        }
+    }
+
     qInfo().noquote()
         << QStringLiteral("[Snapshot] UI saved path=%1").arg(filePath);
 }
 
-/* 显示视频转换或图片保存阶段返回的失败结果。 */
-void MainWindow::onSnapshotFailed(const QString &reason,
-                                  const QString &filePath) {
+/* 记录抓拍流水线返回的失败原因和对应目标路径。 */
+void MainWindow::onSnapshotFailed(QString reason, QString filePath) {
+    if (perceptStateValue)
+        perceptStateValue->setText(
+            QStringLiteral("抓拍失败：%1").arg(reason));
+    if (lastSnapshotTimeValue)
+        lastSnapshotTimeValue->setText(
+            QDateTime::currentDateTime().toString(
+                QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    if (lastSnapshotPathValue)
+        lastSnapshotPathValue->setText(filePath);
+    if (homePerceptStatusValue)
+        homePerceptStatusValue->setText(QStringLiteral("●  抓拍失败"));
+
     qWarning().noquote()
-        << QStringLiteral("[Snapshot] UI failed reason=%1 path=%2")
+        << QStringLiteral("[Snapshot] FAILED reason=%1 path=%2")
                .arg(reason, filePath);
 }
 
@@ -360,7 +431,7 @@ void MainWindow::initPages() {
     /* 定义系统首页和后续业务页面共用的基础风格。 */
     const QString pageStyle = QStringLiteral(
         "QStackedWidget { background: #fffdfb; }"
-        "QWidget#homePage, QWidget#videoPage "
+        "QWidget#homePage, QWidget#videoPage, QWidget#perceptPage "
         "{ background: #fffdfb; color: #252322; }"
         "QScrollArea { background: transparent; border: none; }"
         "QScrollBar:vertical { background: #f4ece7; width: 16px; margin: 0; }"
@@ -459,11 +530,17 @@ void MainWindow::initPages() {
         QStringLiteral("初始化中"));
     homeVideoStatusValue = videoCard.statusLabel;
 
+    const ModuleCard perceptCard = createModuleCard(
+        QStringLiteral("感知抓拍"),
+        QStringLiteral("初始化中"));
+    homePerceptStatusValue = perceptCard.statusLabel;
+
     QGridLayout *moduleGrid = new QGridLayout();
     moduleGrid->setContentsMargins(0, 0, 0, 0);
     moduleGrid->setHorizontalSpacing(22);
     moduleGrid->setVerticalSpacing(22);
     moduleGrid->addWidget(videoCard.frame, 0, 0);
+    moduleGrid->addWidget(perceptCard.frame, 0, 1);
     homeLayout->addLayout(moduleGrid);
 
     QLabel *homeNote = new QLabel(QStringLiteral(
@@ -524,6 +601,130 @@ void MainWindow::initPages() {
         if (videoWorker)
             videoWorker->releaseBackpressure();
     });
+
+    /* 创建感知状态与抓拍结果页面。 */
+    perceptPage = new QWidget(pageStack);
+    perceptPage->setObjectName(QStringLiteral("perceptPage"));
+    QVBoxLayout *perceptPageLayout = new QVBoxLayout(perceptPage);
+    perceptPageLayout->setContentsMargins(0, 0, 0, 0);
+    perceptPageLayout->setSpacing(0);
+
+    QPushButton *perceptBackButton = nullptr;
+    perceptPageLayout->addWidget(
+        createAppBar(QStringLiteral("感知抓拍"),
+                     &perceptBackButton));
+
+    QScrollArea *perceptScroll = new QScrollArea(perceptPage);
+    perceptScroll->setWidgetResizable(true);
+    perceptScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    QWidget *perceptContent = new QWidget();
+    perceptContent->setStyleSheet(QStringLiteral("background: #fbf8f5;"));
+    QVBoxLayout *perceptLayout = new QVBoxLayout(perceptContent);
+    perceptLayout->setContentsMargins(24, 16, 24, 36);
+    perceptLayout->setSpacing(22);
+
+    auto createPerceptValue = []() {
+        QLabel *value = new QLabel();
+        value->setStyleSheet(QStringLiteral(
+            "color: #35302d; background: white; border: 1px solid #e1c9bd; "
+            "border-radius: 8px; font-size: 25px; padding: 16px;"));
+        return value;
+    };
+
+    QGroupBox *perceptStatusGroup =
+        new QGroupBox(QStringLiteral("感知状态"));
+    QGridLayout *perceptStatusGrid =
+        new QGridLayout(perceptStatusGroup);
+    perceptStatusGrid->setContentsMargins(24, 34, 24, 24);
+    perceptStatusGrid->setHorizontalSpacing(18);
+    perceptStatusGrid->setVerticalSpacing(18);
+
+    QLabel *deviceLabel = new QLabel(
+        QStringLiteral("/dev/percept_ctrl"));
+    QLabel *stateLabel = new QLabel(QStringLiteral("当前状态"));
+    QLabel *gpioLabel = new QLabel(QStringLiteral("GPIO 输入"));
+    QLabel *triggerTimeLabel = new QLabel(
+        QStringLiteral("最近触发"));
+
+    perceptDeviceStatusValue = createPerceptValue();
+    perceptDeviceStatusValue->setText(QStringLiteral("初始化中"));
+    perceptStateValue = createPerceptValue();
+    perceptStateValue->setText(QStringLiteral("等待设备启动"));
+    perceptStateValue->setWordWrap(true);
+    QLabel *gpioValue = createPerceptValue();
+    gpioValue->setText(QStringLiteral("GPIO1_B0"));
+    lastTriggerTimeValue = createPerceptValue();
+    lastTriggerTimeValue->setText(QStringLiteral("尚未触发"));
+
+    perceptStatusGrid->addWidget(deviceLabel, 0, 0);
+    perceptStatusGrid->addWidget(stateLabel, 0, 1);
+    perceptStatusGrid->addWidget(perceptDeviceStatusValue, 1, 0);
+    perceptStatusGrid->addWidget(perceptStateValue, 1, 1);
+    perceptStatusGrid->addWidget(gpioLabel, 2, 0);
+    perceptStatusGrid->addWidget(triggerTimeLabel, 2, 1);
+    perceptStatusGrid->addWidget(gpioValue, 3, 0);
+    perceptStatusGrid->addWidget(lastTriggerTimeValue, 3, 1);
+    perceptLayout->addWidget(perceptStatusGroup);
+
+    QGroupBox *triggerFlowGroup =
+        new QGroupBox(QStringLiteral("触发链路"));
+    QVBoxLayout *triggerFlowLayout =
+        new QVBoxLayout(triggerFlowGroup);
+    QLabel *triggerFlowLabel = new QLabel(QStringLiteral(
+        "GPIO 下降沿  →  中断处理  →  等待队列唤醒  →  "
+        "视频帧抓拍  →  JPEG 保存"));
+    triggerFlowLabel->setWordWrap(true);
+    triggerFlowLabel->setAlignment(Qt::AlignCenter);
+    triggerFlowLabel->setStyleSheet(QStringLiteral(
+        "color: #9c422f; background: #fff3ed; border-radius: 10px; "
+        "font-size: 27px; font-weight: 600; padding: 24px;"));
+    triggerFlowLayout->addWidget(triggerFlowLabel);
+    perceptLayout->addWidget(triggerFlowGroup);
+
+    QGroupBox *snapshotResultGroup =
+        new QGroupBox(QStringLiteral("最近一次抓拍"));
+    QVBoxLayout *snapshotResultLayout =
+        new QVBoxLayout(snapshotResultGroup);
+    snapshotResultLayout->setContentsMargins(24, 34, 24, 24);
+    snapshotResultLayout->setSpacing(16);
+
+    lastSnapshotPreview = new QLabel(
+        QStringLiteral("尚无抓拍图片"));
+    lastSnapshotPreview->setAlignment(Qt::AlignCenter);
+    lastSnapshotPreview->setMinimumHeight(420);
+    lastSnapshotPreview->setStyleSheet(QStringLiteral(
+        "color: #8b7e77; background: #eee7e2; border-radius: 10px; "
+        "font-size: 28px;"));
+
+    lastSnapshotTimeValue = createPerceptValue();
+    lastSnapshotTimeValue->setText(QStringLiteral("尚未保存"));
+    lastSnapshotPathValue = createPerceptValue();
+    lastSnapshotPathValue->setText(QStringLiteral("—"));
+    lastSnapshotPathValue->setWordWrap(true);
+
+    snapshotResultLayout->addWidget(lastSnapshotPreview);
+    snapshotResultLayout->addWidget(
+        new QLabel(QStringLiteral("保存时间")));
+    snapshotResultLayout->addWidget(lastSnapshotTimeValue);
+    snapshotResultLayout->addWidget(
+        new QLabel(QStringLiteral("文件路径")));
+    snapshotResultLayout->addWidget(lastSnapshotPathValue);
+    perceptLayout->addWidget(snapshotResultGroup);
+    perceptLayout->addStretch(1);
+
+    perceptScroll->setWidget(perceptContent);
+    perceptPageLayout->addWidget(perceptScroll, 1);
+    pageStack->addWidget(perceptPage);
+
+    connect(perceptCard.button, &QPushButton::clicked,
+            this, [this]() {
+                pageStack->setCurrentWidget(perceptPage);
+            });
+    connect(perceptBackButton, &QPushButton::clicked,
+            this, [this]() {
+                pageStack->setCurrentWidget(homePage);
+            });
 
     homeScroll->setWidget(homeContent);
     homePageLayout->addWidget(homeScroll, 1);

@@ -104,6 +104,16 @@ class MainWindow : public QMainWindow {
     /* GPIO 感知事件等待线程。 */
     QThread *perceptThread = nullptr;
     PerceptWorker *perceptWorker = nullptr;
+
+    /* 感知页面及其状态控件。 */
+    QWidget *perceptPage = nullptr;
+    QLabel *homePerceptStatusValue = nullptr;
+    QLabel *perceptDeviceStatusValue = nullptr;
+    QLabel *perceptStateValue = nullptr;
+    QLabel *lastTriggerTimeValue = nullptr;
+    QLabel *lastSnapshotTimeValue = nullptr;
+    QLabel *lastSnapshotPathValue = nullptr;
+    QLabel *lastSnapshotPreview = nullptr;
 };
 
 #endif // MAINWINDOW_H
