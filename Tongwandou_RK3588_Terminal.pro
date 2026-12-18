@@ -57,5 +57,11 @@ isEmpty(RGA_LIBRARY): RGA_LIBRARY = $$PWD/libs/librga.so.2.1.0
 }
 LIBS += $$quote($$RGA_LIBRARY)
 
-# 当前产品不使用 Qt Bearer Management。
 DEFINES += QT_NO_BEARER_MANAGEMENT
+
+SOURCES += \
+    perceptworker.cpp
+
+HEADERS += \
+    perceptworker.h \
+    driver/percept_drv/percept_uapi.h
