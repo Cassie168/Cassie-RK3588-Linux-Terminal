@@ -14,6 +14,7 @@ class QThread;
 class SnapshotWorker;
 class VideoDisplayWidget;
 class VideoWorker;
+class PerceptWorker;
 
 QT_BEGIN_NAMESPACE
 
@@ -38,6 +39,13 @@ class MainWindow : public QMainWindow {
     /* 接收图片保存线程返回的落盘结果。 */
     void onSnapshotSaved(const QString &filePath);
     void onSnapshotFailed(const QString &reason, const QString &filePath);
+
+    /* 将一次有效 GPIO 事件转换为抓拍请求。 */
+    void onPerceptTriggered();
+
+    /* 记录触发设备的启动状态和错误。 */
+    void onPerceptReady();
+    void onPerceptError(const QString errorMessage);
 
   private:
     /*
@@ -92,6 +100,10 @@ class MainWindow : public QMainWindow {
     /* JPEG 编码与文件保存线程。 */
     QThread *snapshotThread = nullptr;
     SnapshotWorker *snapshotWorker = nullptr;
+
+    /* GPIO 感知事件等待线程。 */
+    QThread *perceptThread = nullptr;
+    PerceptWorker *perceptWorker = nullptr;
 };
 
 #endif // MAINWINDOW_H

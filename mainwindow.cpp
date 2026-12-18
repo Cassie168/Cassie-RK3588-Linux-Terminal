@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "perceptworker.h"
 #include "snapshotworker.h"
 #include "ui_mainwindow.h"
 #include "videodisplaywidget.h"
@@ -47,13 +48,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     snapshotThread->start();
 
-    videoThread = new QThread(this);    // 创建一个 Qt 线程对象
-    videoWorker = new VideoWorker();    // 创建一个负责视频处理的对象，此时执行构造函数
+    videoThread = new QThread(this);        // 创建一个 Qt 线程对象
+    videoWorker = new VideoWorker();        // 创建一个负责视频处理的对象，此时执行构造函数
     videoWorker->moveToThread(videoThread); // 将工作对象移动到视频线程
 
     /* 生命周期管理。 */
     connect(videoThread, &QThread::started,
-            videoWorker, &VideoWorker::startWork);  // 当视频线程启动时，执行 VideoWorker 的 startWork() 函数
+            videoWorker, &VideoWorker::startWork); // 当视频线程启动时，执行 VideoWorker 的 startWork() 函数
     connect(videoThread, &QThread::finished,
             videoWorker, &QObject::deleteLater);
 
@@ -86,10 +87,37 @@ MainWindow::MainWindow(QWidget *parent)
             });
 
     videoThread->start();
+
+    /* 感知线程阻塞等待低频 GPIO 事件。 */
+    perceptThread = new QThread(this);
+    perceptWorker = new PerceptWorker();
+    perceptWorker->moveToThread(perceptThread);
+
+    connect(perceptThread, &QThread::started,
+            perceptWorker, &PerceptWorker::startWork);
+    /* 记录设备启动结果；每个驱动事件只提交一次抓拍请求。 */
+    connect(perceptWorker, &PerceptWorker::ready,
+            this, &MainWindow::onPerceptReady);
+    connect(perceptWorker, &PerceptWorker::perceptTriggered,
+            this, &MainWindow::onPerceptTriggered);
+    connect(perceptWorker, &PerceptWorker::errorOccurred,
+            this, &MainWindow::onPerceptError);
+    connect(perceptThread, &QThread::finished,
+            perceptWorker, &QObject::deleteLater);
+
+    perceptThread->start();
 }
 
 /* 按视频线程、图片保存线程的顺序停止本阶段后台任务。 */
 MainWindow::~MainWindow() {
+    /* 先停止感知线程，关闭退出期间的抓拍请求入口。 */
+    if (perceptThread && perceptThread->isRunning()) {
+        /* stopWork() 通过原子标志和 eventfd 跨线程安全唤醒 poll()。 */
+        perceptWorker->stopWork();
+        perceptThread->quit();
+        perceptThread->wait();
+    }
+
     /*
      * 切断显示发布并清除指向 DRM 映射的 QImage，再停止视频。
      * DRM 池保留到 VideoWorker 析构，覆盖 UI 释放外部图像视图的时间窗口。
@@ -151,13 +179,13 @@ void MainWindow::onVideoFrameReady(int index) {
     /*
      * 让 Qt 能够直接读取 DRM 缓冲区中的图像
      */
-    const QImage frameView(static_cast<uchar *>(frame->mapAddr),    // DRM 缓冲区映射后的虚拟地址
+    const QImage frameView(static_cast<uchar *>(frame->mapAddr), // DRM 缓冲区映射后的虚拟地址
                            frame->width,
                            frame->height,
                            frame->pitch,
                            QImage::Format_RGB32);
 
-    videoDisplayWidget->setFrame(frameView);    // 最终将这张图片交给 Qt 显示控件
+    videoDisplayWidget->setFrame(frameView); // 最终将这张图片交给 Qt 显示控件
 }
 
 /* 图片编码和落盘已经完成。 */
