@@ -36,7 +36,7 @@ struct atk_mem_snapshot {
     /* zones 数组中实际有效的元素个数，即zone */
     __u32 zone_count;
 
-    /* 数值越大表示最大连续块占空闲 CMA 的比例越低；无空闲 CMA 时为 100。 */
+    /* 碎片化指数。数值越大表示最大连续块占空闲 CMA 的比例越低；无空闲 CMA 时为 100。 */
     __u32 cma_frag_index;
 
     /* CMA 和已采集系统 zone 中最高的非空 Buddy order。 */
@@ -47,8 +47,8 @@ struct atk_mem_snapshot {
     __u64 total_ram;        // 系统总内存
     __u64 available_ram;    // 系统预计可用内存
     __u64 cma_free;         // CMA 空闲内存总量
-    __u64 cma_max_block_bytes;
-    __u64 system_max_block_bytes;
+    __u64 cma_max_block_bytes;  // 观察到的 CMA 最大非空 Buddy 阶对应的空闲块大小
+    __u64 system_max_block_bytes;   // 已采集的所有 Zone 中最高的非空 order 对应的空闲块大小
 
     /* 当前固定容纳 Node 0 的 DMA 与 Normal zone。 */
     struct atk_mem_zone_snapshot zones[ATK_MEM_ZONE_CAPACITY];
