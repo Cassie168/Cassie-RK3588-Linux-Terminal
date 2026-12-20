@@ -1,14 +1,20 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
+#include <QList>
 #include <QMainWindow>
+#include <QPointF>
 #include <QString>
+#include <QtCharts>
+
+#include "systemmonitor.h"
 
 class QFrame;
 class QLabel;
 class QPushButton;
 class QStackedWidget;
 class QWidget;
+class QProgressBar;
 
 class QThread;
 class SnapshotWorker;
@@ -32,6 +38,10 @@ class MainWindow : public QMainWindow {
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
+  signals:
+    /* 将用户的一次主动操作投递给内存监控工作线程。 */
+    void globalCompactionRequested();
+
   private slots:
     /* 接收视频线程发布的 DRM 缓冲区索引。 */
     void onVideoFrameReady(int index);
@@ -45,7 +55,22 @@ class MainWindow : public QMainWindow {
 
     /* 记录触发设备的启动状态和错误。 */
     void onPerceptReady();
-    void onPerceptError(const QString errorMessage);
+    void onPerceptError(const QString &errorMessage);
+
+    /* 更新 CPU、系统内存和 CMA 监控图表。 */
+    void updateCpuChart(double rate);
+    void updateMemChart(double rate);
+    void updateCmaChart(double rate);
+
+    /* 使用同一采样时刻的完整快照更新内存页面。 */
+    void updateMemoryPage(SystemMemorySnapshot snapshot);
+
+    /* 处理物理内存整理的用户操作与执行结果。 */
+    void requestGlobalCompaction();
+    void onCompactionSubmitted(SystemMemorySnapshot beforeSnapshot);
+    void onCompactionFinished(SystemMemorySnapshot beforeSnapshot,
+                              SystemMemorySnapshot afterSnapshot);
+    void onCompactionFailed(const QString &errorMessage);
 
   private:
     /*
@@ -114,6 +139,55 @@ class MainWindow : public QMainWindow {
     QLabel *lastSnapshotTimeValue = nullptr;
     QLabel *lastSnapshotPathValue = nullptr;
     QLabel *lastSnapshotPreview = nullptr;
+
+    /* 系统资源监控在独立线程中完成采样和物理内存整理。 */
+    QThread *systemMonitorThread = nullptr;
+    SystemMonitor *sysMonitor = nullptr;
+
+    /* 内存主页面、Buddy 详情页和首页状态。 */
+    QWidget *memoryPage = nullptr;
+    QWidget *buddyDetailsPage = nullptr;
+    QLabel *homeMemoryStatusValue = nullptr;
+
+    QtCharts::QChart *cpuChart = nullptr;
+    QtCharts::QLineSeries *cpuSeries = nullptr;
+    QList<QPointF> cpuBuffer;
+    QtCharts::QChartView *chartViewCpu = nullptr;
+
+    QtCharts::QChart *memChart = nullptr;
+    QtCharts::QLineSeries *memSeries = nullptr;
+    QList<QPointF> memBuffer;
+    QtCharts::QChartView *chartViewMem = nullptr;
+
+    QtCharts::QChart *cmaChart = nullptr;
+    QtCharts::QLineSeries *cmaSeries = nullptr;
+    QList<QPointF> cmaBuffer;
+    QtCharts::QChartView *chartViewCma = nullptr;
+
+    /* 内存概览。 */
+    QLabel *memoryUsedValue = nullptr;
+    QLabel *memoryAvailableValue = nullptr;
+    QLabel *sampleTimeValue = nullptr;
+    QProgressBar *memoryUsageBar = nullptr;
+
+    /* 物理内存连续性与 CMA 状态。 */
+    QLabel *systemBuddyValue = nullptr;
+    QLabel *zoneBuddySummaryValue = nullptr;
+    QLabel *zoneBuddyValue = nullptr;
+    QLabel *cmaUsedValue = nullptr;
+    QLabel *cmaAvailableValue = nullptr;
+    QLabel *cmaBuddyValue = nullptr;
+    QLabel *cmaFragmentationValue = nullptr;
+    QProgressBar *cmaUsageBar = nullptr;
+
+    /* 物理内存整理工具。 */
+    QPushButton *compactMemoryButton = nullptr;
+    QLabel *compactionStatusValue = nullptr;
+    QLabel *lastCompactionTimeValue = nullptr;
+    QLabel *compactionSummaryValue = nullptr;
+    QLabel *compactionOrderDetailsValue = nullptr;
+    bool hasMemorySnapshot = false;
+    bool compactionPending = false;
 };
 
 #endif // MAINWINDOW_H
