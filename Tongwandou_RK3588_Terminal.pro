@@ -64,4 +64,13 @@ SOURCES += \
 
 HEADERS += \
     perceptworker.h \
-    driver/percept_drv/percept_uapi.h
+    ../../Tongwandou_RK3588_Terminal_Drivers/percept_drv/percept_uapi.h
+
+QT += charts
+
+SOURCES += \
+    systemmonitor.cpp
+
+HEADERS += \
+    systemmonitor.h \
+    ../../Tongwandou_RK3588_Terminal_Drivers/mem_monitor/mem_monitor_uapi.h
