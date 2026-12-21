@@ -74,3 +74,6 @@ SOURCES += \
 HEADERS += \
     systemmonitor.h \
     ../../Tongwandou_RK3588_Terminal_Drivers/mem_monitor/mem_monitor_uapi.h
+
+SOURCES += cpuaffinitymanager.cpp
+HEADERS += cpuaffinitymanager.h
