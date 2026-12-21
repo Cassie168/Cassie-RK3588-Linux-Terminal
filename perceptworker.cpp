@@ -1,4 +1,5 @@
 #include "perceptworker.h"
+#include "cpuaffinitymanager.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -156,6 +157,10 @@ void PerceptWorker::startWork() {
         finishWork();
         return;
     }
+
+    /* 将低频触发处理限制在 RK3588 小核 CPU 0～3。 */
+    CpuAffinityManager::bindToCores({ 0, 1, 2, 3 });
+    CpuAffinityManager::setThreadName("Thread_Percept");
 
     struct pollfd pollFds[2];
     /* 索引 0 对应硬件事件，索引 1 对应跨线程停止事件。 */

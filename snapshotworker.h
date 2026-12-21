@@ -22,6 +22,9 @@ class SnapshotWorker : public QObject {
     void snapshotFailed(QString reason, QString filePath);
 
   public slots:
+    /* 设置图片保存线程的名称和小核亲和性 */
+    void initializeThread();
+
     /* 在独立保存线程中完成 JPEG 编码和文件写入。 */
     void saveSnapshot(QImage image, QString filePath);
 

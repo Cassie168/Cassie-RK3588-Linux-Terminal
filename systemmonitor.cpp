@@ -4,6 +4,7 @@
  * 采样结果通过信号交给 UI 线程，界面不直接访问内核接口。
  */
 #include "systemmonitor.h"
+#include "cpuaffinitymanager.h"
 
 #include <QDebug>
 #include <QFile>
@@ -19,12 +20,12 @@
 
 namespace {
 
-constexpr char kMemInfoPath[] = "/proc/meminfo";    // 获取系统内存统计信息
-constexpr char kCpuStatPath[] = "/proc/stat";       // 获取 CPU 累计运行时间
-constexpr char kCompactMemoryPath[] = "/proc/sys/vm/compact_memory";    // 请求内核执行物理内存规整
+constexpr char kMemInfoPath[] = "/proc/meminfo";                     // 获取系统内存统计信息
+constexpr char kCpuStatPath[] = "/proc/stat";                        // 获取 CPU 累计运行时间
+constexpr char kCompactMemoryPath[] = "/proc/sys/vm/compact_memory"; // 请求内核执行物理内存规整
 constexpr char kCompactCommand[] = "1\n";
 
-}
+} // namespace
 
 /* 注册跨线程传递的完整内存信息类型。 */
 SystemMonitor::SystemMonitor(QObject *parent)
@@ -42,6 +43,10 @@ SystemMonitor::~SystemMonitor() {
 
 /* 在监控线程中打开驱动，立即采样一次并启动周期定时器。 */
 void SystemMonitor::startMonitoring(int intervalMs) {
+    /* 监控和 compact_memory 写入都留在小核，避免占用视频与 UI 大核。 */
+    CpuAffinityManager::setThreadName("Thread_Monitor");
+    CpuAffinityManager::bindToCores({ 0, 1, 2, 3 });
+
     /* 驱动是快照的主数据源，打开失败时不发布只有部分字段的数据。 */
     m_driverFd = ::open(ATK_MEM_DEVICE_PATH, O_RDONLY | O_CLOEXEC);
     if (m_driverFd < 0) {
@@ -54,7 +59,7 @@ void SystemMonitor::startMonitoring(int intervalMs) {
 
     /* 定时结束发送 timeout，执行onTimeout() */
     m_timer = new QTimer(this);
-    connect(m_timer, &QTimer::timeout, 
+    connect(m_timer, &QTimer::timeout,
             this, &SystemMonitor::onTimeout);
 
     onTimeout();
@@ -212,7 +217,7 @@ double SystemMonitor::readCpuRate() {
     const quint64 user = fields.at(1).toULongLong();
     const quint64 nice = fields.at(2).toULongLong();
     const quint64 system = fields.at(3).toULongLong();
-    const quint64 idle = fields.at(4).toULongLong();    // CPU 空闲时间
+    const quint64 idle = fields.at(4).toULongLong(); // CPU 空闲时间
     const quint64 iowait = fields.at(5).toULongLong();
     const quint64 irq = fields.at(6).toULongLong();
     const quint64 softirq = fields.at(7).toULongLong();
@@ -222,8 +227,8 @@ double SystemMonitor::readCpuRate() {
      * 当前口径扣除 idle，iowait 计入 CPU 非空闲时间。
      */
     const quint64 total = user + nice + system + idle + iowait + irq + softirq;
-    const quint64 totalDelta = total - m_previousCpuTotal;  // 相邻两次差值
-    const quint64 idleDelta = idle - m_previousCpuIdle;     // 相邻两次差值
+    const quint64 totalDelta = total - m_previousCpuTotal; // 相邻两次差值
+    const quint64 idleDelta = idle - m_previousCpuIdle;    // 相邻两次差值
 
     /* 第一次调用以 0 为基线，得到的是开机以来平均值；后续才是 1 Hz 区间值。 */
     m_previousCpuTotal = total;

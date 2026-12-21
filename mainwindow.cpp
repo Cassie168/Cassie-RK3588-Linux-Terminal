@@ -169,6 +169,10 @@ MainWindow::MainWindow(QWidget *parent)
     snapshotWorker = new SnapshotWorker();
     snapshotWorker->moveToThread(snapshotThread);
 
+    /* 线程启动后，在抓拍线程中设置名称和亲和性。 */
+    connect(snapshotThread, &QThread::started,
+            snapshotWorker, &SnapshotWorker::initializeThread);
+
     /* 线程结束时释放 SnapshotWorker，避免从 UI 线程直接删除跨线程对象。 */
     connect(snapshotThread, &QThread::finished,
             snapshotWorker, &QObject::deleteLater);

@@ -1,4 +1,6 @@
 #include "snapshotworker.h"
+#include "cpuaffinitymanager.h"
+
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -11,6 +13,12 @@
 /* 构造图片保存工作对象。 */
 SnapshotWorker::SnapshotWorker(QObject *parent)
     : QObject(parent) {
+}
+
+/* 为图片编码线程设置名称并限制到小核集群。 */
+void SnapshotWorker::initializeThread() {
+    CpuAffinityManager::setThreadName("Thread_Snapshot");
+    CpuAffinityManager::bindToCores({ 0, 1, 2, 3 });
 }
 
 /* 校验图像、创建目标目录，并将抓拍帧编码为 JPEG 文件。 */
@@ -27,8 +35,8 @@ void SnapshotWorker::saveSnapshot(QImage image, QString filePath) {
     /* mkpath() 同时处理 snapshots 等尚不存在的父目录。 */
     const QFileInfo fileInfo(filePath);
     QDir directory;
-    if (!directory.mkpath(fileInfo.absolutePath())) {   // 创建图片保存目录
-        qWarning().noquote()   
+    if (!directory.mkpath(fileInfo.absolutePath())) { // 创建图片保存目录
+        qWarning().noquote()
             << QStringLiteral("[Snapshot] FAILED "
                               "reason=create_directory_failed path=%1")
                    .arg(filePath);
@@ -37,9 +45,9 @@ void SnapshotWorker::saveSnapshot(QImage image, QString filePath) {
     }
 
     /* QImageWriter 在当前工作线程内同步完成 JPEG 编码和文件写入。 */
-    QImageWriter writer(filePath, QByteArrayLiteral("jpeg"));   // 将图像编码为 JPEG 格式
+    QImageWriter writer(filePath, QByteArrayLiteral("jpeg")); // 将图像编码为 JPEG 格式
     writer.setQuality(90);
-    if (!writer.write(image)) { 
+    if (!writer.write(image)) {
         /* 写入失败可能留下部分文件，删除后避免被误认为有效抓拍。 */
         QFile::remove(filePath);
         const QString detail = writer.errorString().isEmpty()
