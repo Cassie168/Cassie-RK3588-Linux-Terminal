@@ -10,7 +10,6 @@ int main(int argc, char *argv[]) {
     QApplication::setAttribute(Qt::AA_DisableHighDpiScaling);
 
     // 2. 创建Qt应用程序对象
-    // 初始化图形环境和应用程序相关资源
     QApplication application(argc, argv);
 
     // 3. 获取当前系统主屏幕的对象指针
@@ -42,7 +41,8 @@ int main(int argc, char *argv[]) {
     window.showFullScreen();
 
     // 7. 进入Qt主事件循环
-    // 等待并处理用户操作、窗口重绘等事件
-    // 事件循环退出后，将退出码返回给操作系统
-    return application.exec();
+    // 启动 Qt 主线程的事件循环，负责不断地等待、获取、分发和处理事件，直到应用程序退出
+    int result = application.exec();
+
+    return result;
 }

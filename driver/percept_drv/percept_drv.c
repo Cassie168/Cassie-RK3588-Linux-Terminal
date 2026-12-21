@@ -53,10 +53,10 @@ struct percept_dev {
     /* 记录设备是否已经被读取者打开，第二个读取者打开时返回 -EBUSY */
     atomic_t opened;
 
-    /* armed=true 表示下一个下降沿可以产生新事件 */
+    /* armed=true 表示允许触发 */
     bool armed;
 
-    /* event_pending=true 表示存在一个尚未被用户态读取的事件。 */
+    /* event_pending=true 表示有事件等待读取 */
     bool event_pending;
 };
 
@@ -71,15 +71,17 @@ MODULE_PARM_DESC(debounce_ms,
 static void percept_rearm_work(struct work_struct *work) {
     struct percept_dev *dev =
         container_of(to_delayed_work(work), struct percept_dev, rearm_work);
+
     unsigned long flags;
 
-    /* 延迟结束后仍然是低电平，说明 GPIO 尚未稳定释放。 */
+    /* 延迟结束后仍然是低电平，说明 GPIO 尚未稳定释放，继续保持禁止触发状态 */
     if (gpio_get_value(dev->gpio_num) == 0)
         return;
 
     spin_lock_irqsave(&dev->state_lock, flags);
     if (!dev->armed)
-        dev->armed = true;
+        // 允许下一次触发
+        dev->armed = true;  
     spin_unlock_irqrestore(&dev->state_lock, flags);
 }
 
@@ -100,16 +102,12 @@ static irqreturn_t percept_irq_handler(int irq, void *dev_id) {
 
     if (level == 0) {
         /*
-         * GPIO 下降沿表示发生触发。
-         * 只有 armed=true 时才生成新事件，避免同一次接地
-         * 过程中的抖动被重复上报。
+         * GPIO 下降沿表示发生触发
+         * 只有 armed=true 时才生成新事件，避免同一次接地过程中的抖动被重复上报
          */
         if (dev->armed) {
             dev->armed = false; // 防止后续重复触发
-            /*
-             * event_pending 是单槽事件，不累计未读取期间的重复下降沿；
-             * armed=false 同时阻止同一次低电平抖动再次写入该槽。
-             */
+
             WRITE_ONCE(dev->event_pending, true); // 记录当前存在一个尚未被用户态读取的事件
             notify_reader = true;
         }
@@ -123,11 +121,11 @@ static irqreturn_t percept_irq_handler(int irq, void *dev_id) {
     spin_unlock_irqrestore(&dev->state_lock, flags);
 
     /*
-     * 延迟工作调度和等待队列唤醒放在自旋锁外执行，
-     * 避免不必要地延长临界区。
+     * 延迟工作调度和等待队列唤醒放在自旋锁外执行
+     * 避免不必要地延长临界区
      */
     if (schedule_rearm) {
-        /* 新的上升沿会重置延迟，高电平持续达到窗口后重新 armed。 */
+        // 延迟工作，在约 50ms 后执行
         mod_delayed_work(system_wq, &dev->rearm_work,
                          msecs_to_jiffies(READ_ONCE(debounce_ms)));
     }
@@ -166,7 +164,7 @@ static int percept_open(struct inode *inode, struct file *filp) {
 }
 
 /*
- * 每次成功读取返回一个单字节事件标记。
+ * 每次成功读取返回一个单字节事件标记
  * 没有事件时，阻塞打开的进程在等待队列中休眠；非阻塞读取则返回 -EAGAIN。
  */
 static ssize_t percept_read(struct file *filp, char __user *buf, size_t count,
@@ -192,6 +190,8 @@ static ssize_t percept_read(struct file *filp, char __user *buf, size_t count,
 
     for (;;) {
         spin_lock_irqsave(&dev->state_lock, flags);
+
+        // 检查是否存在事件
         if (dev->event_pending) {
             // 如果存在未读取的事件，就释放自旋锁，跳出循环，准备将事件传递给用户态
             spin_unlock_irqrestore(&dev->state_lock, flags);
@@ -199,21 +199,13 @@ static ssize_t percept_read(struct file *filp, char __user *buf, size_t count,
         }
         spin_unlock_irqrestore(&dev->state_lock, flags);
 
-        /*
-         * 非阻塞方式打开设备时，没有事件就立即返回。
-         * 用户程序可以先通过 poll() 等待设备可读。
-         */
+        // 非阻塞模式
         if (filp->f_flags & O_NONBLOCK) {
             ret = -EAGAIN;
             goto out_unlock;
         }
 
-        /*
-         * 阻塞读取在等待队列中休眠。
-         * GPIO 中断产生事件时，进程会被唤醒。
-         *
-         * 当条件不满足时，让当前线程进入等待队列休眠，直到条件满足或者收到可中断等待的信号
-         */
+        // 阻塞模式
         ret = wait_event_interruptible(dev->read_wait, READ_ONCE(dev->event_pending));
         if (ret)
             goto out_unlock;
@@ -253,6 +245,7 @@ static __poll_t percept_poll(struct file *filp, poll_table *wait) {
      */
     poll_wait(filp, &dev->read_wait, wait); // 只负责登记等待关系，真正让线程进入休眠的操作由 Linux 内核的 poll 框架完成。
 
+    // 判断设备是否可读
     if (READ_ONCE(dev->event_pending))
         mask |= EPOLLIN | EPOLLRDNORM;
 
@@ -308,6 +301,7 @@ static int percept_probe(struct platform_device *pdev) {
         goto free_dev;
     }
 
+    // 申请使用该 gpio 资源
     ret = gpio_request(dev->gpio_num, "percept-gpio");
     if (ret) {
         dev_err(&pdev->dev, "failed to request GPIO %d: %d\n",
@@ -327,8 +321,13 @@ static int percept_probe(struct platform_device *pdev) {
      * 高电平表示引脚已经释放，可以接收下一次接地触发。
      */
     initial_level = gpio_get_value(dev->gpio_num);
+
     /* 加载时若引脚已经为低，不把现有电平误报为一次新下降沿。 */
-    dev->armed = initial_level != 0;
+    if (initial_level != 0) {
+        dev->armed = 1;
+    } else {
+        dev->armed = 0;
+    }
 
     dev->irq_num = gpio_to_irq(dev->gpio_num);
     if (dev->irq_num < 0) {
@@ -344,7 +343,7 @@ static int percept_probe(struct platform_device *pdev) {
      * 下降沿产生触发事件，上升沿启动释放消抖。
      */
     ret = request_irq(dev->irq_num, percept_irq_handler,
-                      IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
+                      IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING, // 上升沿、下降沿
                       DRIVER_NAME, dev);
     if (ret) {
         dev_err(&pdev->dev, "failed to request IRQ %d: %d\n",
@@ -465,6 +464,6 @@ static struct platform_driver percept_driver = {
 module_platform_driver(percept_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("wmk");
+MODULE_AUTHOR("Nihc");
 MODULE_DESCRIPTION("Debounced active-low GPIO trigger driver");
 MODULE_VERSION("1.0.0");

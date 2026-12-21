@@ -234,7 +234,9 @@ void PerceptWorker::startWork() {
                 }
 
                 qDebug() << "[Percept] Trigger event received.";
-                emit perceptTriggered();
+
+                emit perceptTriggered(); // 触发
+                
                 continue;
             }
 

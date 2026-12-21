@@ -1,3 +1,5 @@
+TARGET = Nihc_RK3588_Terminal
+
 QT += core gui
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
@@ -64,7 +66,7 @@ SOURCES += \
 
 HEADERS += \
     perceptworker.h \
-    ../../Tongwandou_RK3588_Terminal_Drivers/percept_drv/percept_uapi.h
+    driver/percept_drv/percept_uapi.h
 
 QT += charts
 
@@ -73,7 +75,7 @@ SOURCES += \
 
 HEADERS += \
     systemmonitor.h \
-    ../../Tongwandou_RK3588_Terminal_Drivers/mem_monitor/mem_monitor_uapi.h
+    driver/mem_monitor/mem_monitor_uapi.h
 
 SOURCES += cpuaffinitymanager.cpp
 HEADERS += cpuaffinitymanager.h

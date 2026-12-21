@@ -6,10 +6,6 @@
 #include <pthread.h>
 #include <sched.h>
 
-/*
- * 所有接口作用于调用线程，进程内其他 QThread 保持原调度范围。
- * CPU_AFFINITY_ENABLED=0 时保留调用点但不向内核提交亲和性设置。
- */
 /* 将当前线程限制在一个 CPU 核心。 */
 void CpuAffinityManager::bindToCore(int coreId) {
 #if !CPU_AFFINITY_ENABLED

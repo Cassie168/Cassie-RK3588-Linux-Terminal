@@ -118,9 +118,10 @@ MainWindow::MainWindow(QWidget *parent)
     setContentsMargins(0, 0, 0, 0);
     resize(1080, 1920);
 
+    // 初始化页面
     initPages();
 
-    /* 监控和全局整理可能阻塞，因此放入专用工作线程。 */
+    /*########## 内存监控 ##########*/
     systemMonitorThread = new QThread(this);
     /* Worker 不设置父对象，才能移动到专用线程并由 finished 信号销毁。 */
     sysMonitor = new SystemMonitor();
@@ -147,8 +148,11 @@ MainWindow::MainWindow(QWidget *parent)
     /* 采样失败时保留上一份界面数据，并更新首页内存模块状态。 */
     connect(sysMonitor, &SystemMonitor::errorOccurred,
             this, [this](const QString &errorMessage) {
-                if (homeMemoryStatusValue)
-                    homeMemoryStatusValue->setText(QStringLiteral("●  采样异常"));
+                m_memoryState = ModuleState::Error;
+                setHomeModuleStatus(homeMemoryStatusValue,
+                                    homeMemorySummaryStatusValue,
+                                    QStringLiteral("采样异常"));
+                updateSystemStatus();
                 qCritical().noquote() << "[SystemMonitor]" << errorMessage;
             });
 
@@ -164,15 +168,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     systemMonitorThread->start();
 
-    /* 图片保存线程串行处理 JPEG 编码和文件写入。 */
+    /*########## 抓拍保存 ##########*/
     snapshotThread = new QThread(this);
     snapshotWorker = new SnapshotWorker();
     snapshotWorker->moveToThread(snapshotThread);
 
-    /* 线程启动后，在抓拍线程中设置名称和亲和性。 */
     connect(snapshotThread, &QThread::started,
             snapshotWorker, &SnapshotWorker::initializeThread);
-
     /* 线程结束时释放 SnapshotWorker，避免从 UI 线程直接删除跨线程对象。 */
     connect(snapshotThread, &QThread::finished,
             snapshotWorker, &QObject::deleteLater);
@@ -184,6 +186,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     snapshotThread->start();
 
+    /*########## 视频显示 ##########*/
     videoThread = new QThread(this);
     videoWorker = new VideoWorker();
     videoWorker->moveToThread(videoThread);
@@ -194,10 +197,11 @@ MainWindow::MainWindow(QWidget *parent)
     connect(videoThread, &QThread::finished,
             videoWorker, &QObject::deleteLater);
 
-    /* UI 接收缓冲区索引，像素仍位于 VideoWorker 管理的 DRM 映射中。 */
+    /* UI 接收缓冲区索引，像素仍位于 VideoWorker 管理的 DRM 映射中 */
     connect(videoWorker, &VideoWorker::frameReady,
             this, &MainWindow::onVideoFrameReady);
-    /* 绘制完成是 DRM 缓冲区可以被视频线程重新使用的同步点。 */
+    
+    /* 绘制完成是 DRM 缓冲区可以被视频线程重新使用的同步点 */
     connect(videoDisplayWidget, &VideoDisplayWidget::framePainted,
             this, [this]() {
                 if (videoWorker)
@@ -215,14 +219,17 @@ MainWindow::MainWindow(QWidget *parent)
     /* 视频初始化或采集错误回到 UI 线程记录。 */
     connect(videoWorker, &VideoWorker::errorOccurred,
             this, [this](const QString &message) {
-                if (homeVideoStatusValue)
-                    homeVideoStatusValue->setText(QStringLiteral("●  链路异常"));
+                m_videoState = ModuleState::Error;
+                setHomeModuleStatus(homeVideoStatusValue,
+                                    homeVideoSummaryStatusValue,
+                                    QStringLiteral("链路异常"));
+                updateSystemStatus();
                 qCritical() << "[Video System] Error:" << message;
             });
 
     videoThread->start();
 
-    /* 感知线程阻塞等待低频 GPIO 事件。 */
+    /*########## 感知线程 ##########*/
     perceptThread = new QThread(this);
     perceptWorker = new PerceptWorker();
     perceptWorker->moveToThread(perceptThread);
@@ -302,6 +309,45 @@ MainWindow::~MainWindow() {
     delete ui;
 }
 
+/* 同步更新首页摘要和对应模块卡片，避免重复设置相同文本。 */
+void MainWindow::setHomeModuleStatus(QLabel *cardValue,
+                                     QLabel *summaryValue,
+                                     const QString &status) {
+    const QString cardText = QStringLiteral("●  %1").arg(status);
+    if (cardValue && cardValue->text() != cardText)
+        cardValue->setText(cardText);
+    if (summaryValue && summaryValue->text() != status)
+        summaryValue->setText(status);
+}
+
+/* 根据视频、内存和感知模块状态更新系统总状态。 */
+void MainWindow::updateSystemStatus() {
+    if (!homeSystemStatusValue)
+        return;
+
+    QString statusText;
+    QString statusColor;
+
+    if (m_videoState == ModuleState::Error || m_memoryState == ModuleState::Error || m_perceptState == ModuleState::Error) {
+        statusText = QStringLiteral("●  系统异常");
+        statusColor = QStringLiteral("#c44732");
+    } else if (m_videoState == ModuleState::Healthy && m_memoryState == ModuleState::Healthy && m_perceptState == ModuleState::Healthy) {
+        statusText = QStringLiteral("●  系统正常");
+        statusColor = QStringLiteral("#33765a");
+    } else {
+        statusText = QStringLiteral("●  系统初始化中");
+        statusColor = QStringLiteral("#b26b2f");
+    }
+
+    if (homeSystemStatusValue->text() == statusText)
+        return;
+
+    homeSystemStatusValue->setText(statusText);
+    homeSystemStatusValue->setStyleSheet(
+        QStringLiteral("color: %1; font-size: 24px; font-weight: 600;")
+            .arg(statusColor));
+}
+
 /* 将 VideoWorker 发布的 DRM 缓冲区交给独立视频控件绘制。 */
 void MainWindow::onVideoFrameReady(int index) {
     const VideoFrame *frame = videoWorker->getVideoFrame(index);
@@ -311,8 +357,11 @@ void MainWindow::onVideoFrameReady(int index) {
         return;
     }
 
-    if (homeVideoStatusValue)
-        homeVideoStatusValue->setText(QStringLiteral("●  链路运行中"));
+    m_videoState = ModuleState::Healthy;
+    setHomeModuleStatus(homeVideoStatusValue,
+                        homeVideoSummaryStatusValue,
+                        QStringLiteral("链路运行中"));
+    updateSystemStatus();
 
     /* 视频页隐藏时不保留 DRM 映射引用，立即释放本帧背压。 */
     if (!pageStack || pageStack->currentWidget() != videoPage || !videoDisplayWidget) {
@@ -352,8 +401,9 @@ void MainWindow::onPerceptTriggered() {
             triggeredAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     if (perceptStateValue)
         perceptStateValue->setText(QStringLiteral("正在提交抓拍请求"));
-    if (homePerceptStatusValue)
-        homePerceptStatusValue->setText(QStringLiteral("●  正在抓拍"));
+    setHomeModuleStatus(homePerceptStatusValue,
+                        homePerceptSummaryStatusValue,
+                        QStringLiteral("正在抓拍"));
 
     /* 毫秒级时间戳降低连续触发时文件名冲突的概率。 */
     const QString fileName = QStringLiteral("percept_%1.jpg")
@@ -363,7 +413,7 @@ void MainWindow::onPerceptTriggered() {
         QStringLiteral("%1/%2")
             .arg(QString::fromLatin1(kSnapshotDirectory), fileName));
 
-    /* 请求结果区分已接受、已有任务和视频不可用，界面据此同步状态。 */
+    /* 发送抓拍请求 */
     const VideoWorker::SnapshotRequestResult result =
         videoWorker->requestSnapshot(outputPath);
 
@@ -378,8 +428,9 @@ void MainWindow::onPerceptTriggered() {
         /* 已有请求，本次触发不排队。 */
         if (perceptStateValue)
             perceptStateValue->setText(QStringLiteral("抓拍失败：已有请求正在处理"));
-        if (homePerceptStatusValue)
-            homePerceptStatusValue->setText(QStringLiteral("●  请求忙"));
+        setHomeModuleStatus(homePerceptStatusValue,
+                            homePerceptSummaryStatusValue,
+                            QStringLiteral("请求忙"));
         qWarning().noquote()
             << QStringLiteral("[Snapshot] FAILED reason=snapshot_busy path=%1")
                    .arg(outputPath);
@@ -388,8 +439,9 @@ void MainWindow::onPerceptTriggered() {
         /* 视频未运行，无法抓拍。 */
         if (perceptStateValue)
             perceptStateValue->setText(QStringLiteral("抓拍失败：视频不可用"));
-        if (homePerceptStatusValue)
-            homePerceptStatusValue->setText(QStringLiteral("●  视频不可用"));
+        setHomeModuleStatus(homePerceptStatusValue,
+                            homePerceptSummaryStatusValue,
+                            QStringLiteral("视频不可用"));
         qWarning().noquote()
             << QStringLiteral("[Snapshot] FAILED reason=video_unavailable path=%1")
                    .arg(outputPath);
@@ -403,18 +455,24 @@ void MainWindow::onPerceptReady() {
         perceptDeviceStatusValue->setText(QStringLiteral("在线"));
     if (perceptStateValue)
         perceptStateValue->setText(QStringLiteral("等待 GPIO 触发"));
-    if (homePerceptStatusValue)
-        homePerceptStatusValue->setText(QStringLiteral("●  等待触发"));
+    m_perceptState = ModuleState::Healthy;
+    setHomeModuleStatus(homePerceptStatusValue,
+                        homePerceptSummaryStatusValue,
+                        QStringLiteral("等待触发"));
+    updateSystemStatus();
 }
 
-/* 显示触发设备错误。 */
+/* 显示触发设备错误，并将感知模块计入系统异常状态。 */
 void MainWindow::onPerceptError(const QString &errorMessage) {
     if (perceptDeviceStatusValue)
         perceptDeviceStatusValue->setText(QStringLiteral("异常"));
     if (perceptStateValue)
         perceptStateValue->setText(errorMessage);
-    if (homePerceptStatusValue)
-        homePerceptStatusValue->setText(QStringLiteral("●  设备异常"));
+    m_perceptState = ModuleState::Error;
+    setHomeModuleStatus(homePerceptStatusValue,
+                        homePerceptSummaryStatusValue,
+                        QStringLiteral("设备异常"));
+    updateSystemStatus();
 
     qCritical().noquote() << "[Percept System] Error:" << errorMessage;
 }
@@ -429,8 +487,11 @@ void MainWindow::onSnapshotSaved(const QString &filePath) {
             savedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     if (lastSnapshotPathValue)
         lastSnapshotPathValue->setText(filePath);
-    if (homePerceptStatusValue)
-        homePerceptStatusValue->setText(QStringLiteral("●  等待触发"));
+    m_perceptState = ModuleState::Healthy;
+    setHomeModuleStatus(homePerceptStatusValue,
+                        homePerceptSummaryStatusValue,
+                        QStringLiteral("等待触发"));
+    updateSystemStatus();
 
     /* 从最终文件重新加载预览，同时验证保存路径可被界面侧正常读取。 */
     if (lastSnapshotPreview) {
@@ -463,8 +524,11 @@ void MainWindow::onSnapshotFailed(const QString &reason,
                 QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     if (lastSnapshotPathValue)
         lastSnapshotPathValue->setText(filePath);
-    if (homePerceptStatusValue)
-        homePerceptStatusValue->setText(QStringLiteral("●  抓拍失败"));
+    m_perceptState = ModuleState::Error;
+    setHomeModuleStatus(homePerceptStatusValue,
+                        homePerceptSummaryStatusValue,
+                        QStringLiteral("抓拍失败"));
+    updateSystemStatus();
 
     qWarning().noquote()
         << QStringLiteral("[Snapshot] FAILED reason=%1 path=%2")
@@ -508,8 +572,11 @@ void MainWindow::updateCmaChart(double rate) {
 void MainWindow::updateMemoryPage(SystemMemorySnapshot snapshot) {
     const atk_mem_snapshot &memory = snapshot.memory;
 
-    if (homeMemoryStatusValue)
-        homeMemoryStatusValue->setText(QStringLiteral("●  每秒采样"));
+    m_memoryState = ModuleState::Healthy;
+    setHomeModuleStatus(homeMemoryStatusValue,
+                        homeMemorySummaryStatusValue,
+                        QStringLiteral("每秒采样"));
+    updateSystemStatus();
 
     /* 所有控件都使用同一个采样时间，避免混合不同周期的统计值。 */
     sampleTimeValue->setText(
@@ -843,7 +910,7 @@ QChart *createAreaChart(QLineSeries *series, QString title, QColor color,
 
 /* 创建系统首页、各业务页面、Buddy 详情页和资源趋势图。 */
 void MainWindow::initPages() {
-    /* 1. 初始化 CPU、系统内存和 CMA 趋势图。 */
+    /* 1. 初始化 CPU、系统内存和 CMA 趋势图 */
     cpuSeries = new QLineSeries();
     cpuChart = createAreaChart(cpuSeries, "CPU", QColor(239, 90, 60), cpuBuffer);
 
@@ -878,7 +945,7 @@ void MainWindow::initPages() {
     const QString pageStyle = QStringLiteral(
         "QStackedWidget { background: #fffdfb; }"
         "QWidget#homePage, QWidget#videoPage, QWidget#perceptPage, "
-        "QWidget#memoryPage, QWidget#buddyDetailsPage "
+        "QWidget#memoryPage, QWidget#buddyDetailsPage, QWidget#schedulerPage "
         "{ background: #fffdfb; color: #252322; }"
         "QScrollArea { background: transparent; border: none; }"
         "QScrollBar:vertical { background: #f4ece7; width: 16px; margin: 0; }"
@@ -934,15 +1001,15 @@ void MainWindow::initPages() {
     brandTitle->setStyleSheet(QStringLiteral(
         "color: #252322; font-size: 38px; font-weight: 600;"));
 
-    QLabel *frameworkStatus = new QLabel(QStringLiteral("●  框架就绪"));
-    frameworkStatus->setStyleSheet(QStringLiteral(
-        "color: #33765a; font-size: 24px; font-weight: 600;"));
+    homeSystemStatusValue = new QLabel(QStringLiteral("●  系统初始化中"));
+    homeSystemStatusValue->setStyleSheet(QStringLiteral(
+        "color: #b26b2f; font-size: 24px; font-weight: 600;"));
 
     homeHeaderLayout->addWidget(brandMark);
     homeHeaderLayout->addSpacing(18);
     homeHeaderLayout->addWidget(brandTitle);
     homeHeaderLayout->addStretch(1);
-    homeHeaderLayout->addWidget(frameworkStatus);
+    homeHeaderLayout->addWidget(homeSystemStatusValue);
     homePageLayout->addWidget(homeHeader);
 
     /* 首页内容使用滚动区域，后续增加模块卡片后仍能适配竖屏。 */
@@ -982,6 +1049,49 @@ void MainWindow::initPages() {
     homeLayout->addWidget(homeTitle);
     homeLayout->addWidget(homeSubtitle);
 
+    /* 首页摘要集中展示三个业务模块和调度策略的当前状态。 */
+    QFrame *statusStrip = new QFrame();
+    statusStrip->setStyleSheet(QStringLiteral(
+        "QFrame { background: #fff3ed; border: 1px solid #f0d4c7; "
+        "border-radius: 12px; }"));
+    QHBoxLayout *statusLayout = new QHBoxLayout(statusStrip);
+    statusLayout->setContentsMargins(16, 16, 16, 16);
+    statusLayout->setSpacing(0);
+    auto addHomeStatus = [statusLayout](const QString &caption,
+                                        const QString &initialValue,
+                                        QLabel **valueTarget) {
+        QFrame *item = new QFrame();
+        item->setStyleSheet(QStringLiteral(
+            "QFrame { background: transparent; border: none; }"));
+        QVBoxLayout *itemLayout = new QVBoxLayout(item);
+        itemLayout->setContentsMargins(10, 8, 10, 8);
+        QLabel *captionLabel = new QLabel(caption);
+        captionLabel->setAlignment(Qt::AlignCenter);
+        captionLabel->setStyleSheet(QStringLiteral(
+            "color: #5e514b; font-size: 29px; font-weight: 600;"));
+        QLabel *valueLabel = new QLabel(initialValue);
+        valueLabel->setAlignment(Qt::AlignCenter);
+        valueLabel->setStyleSheet(QStringLiteral(
+            "color: #302d2b; font-size: 25px; font-weight: 500;"));
+        itemLayout->addWidget(captionLabel);
+        itemLayout->addWidget(valueLabel);
+        statusLayout->addWidget(item, 1);
+        if (valueTarget)
+            *valueTarget = valueLabel;
+    };
+    addHomeStatus(QStringLiteral("视频链路"), QStringLiteral("初始化中"),
+                  &homeVideoSummaryStatusValue);
+    addHomeStatus(QStringLiteral("内存采样"), QStringLiteral("等待采样"),
+                  &homeMemorySummaryStatusValue);
+    addHomeStatus(QStringLiteral("触发设备"), QStringLiteral("初始化中"),
+                  &homePerceptSummaryStatusValue);
+#if CPU_AFFINITY_ENABLED
+    addHomeStatus(QStringLiteral("调度策略"), QStringLiteral("已启用"), nullptr);
+#else
+    addHomeStatus(QStringLiteral("调度策略"), QStringLiteral("未启用"), nullptr);
+#endif
+    homeLayout->addWidget(statusStrip);
+
     /* 创建视频和感知两个业务模块入口。 */
     const ModuleCard videoCard = createModuleCard(
         QStringLiteral("零拷贝视频链路"),
@@ -995,6 +1105,15 @@ void MainWindow::initPages() {
         QStringLiteral("内存监控与整理"),
         QStringLiteral("初始化中"));
     homeMemoryStatusValue = memoryCard.statusLabel;
+#if CPU_AFFINITY_ENABLED
+    const ModuleCard schedulerCard = createModuleCard(
+        QStringLiteral("调度信息"),
+        QStringLiteral("策略已启用"));
+#else
+    const ModuleCard schedulerCard = createModuleCard(
+        QStringLiteral("调度信息"),
+        QStringLiteral("策略未启用"));
+#endif
 
     QGridLayout *moduleGrid = new QGridLayout();
     moduleGrid->setContentsMargins(0, 0, 0, 0);
@@ -1003,6 +1122,7 @@ void MainWindow::initPages() {
     moduleGrid->addWidget(videoCard.frame, 0, 0);
     moduleGrid->addWidget(perceptCard.frame, 0, 1);
     moduleGrid->addWidget(memoryCard.frame, 1, 0);
+    moduleGrid->addWidget(schedulerCard.frame, 1, 1);
     homeLayout->addLayout(moduleGrid);
 
     QLabel *homeNote = new QLabel(QStringLiteral(
@@ -1179,6 +1299,111 @@ void MainWindow::initPages() {
     perceptPageLayout->addWidget(perceptScroll, 1);
     pageStack->addWidget(perceptPage);
 
+    /* 9. 创建只读调度信息页面。 */
+    schedulerPage = new QWidget(pageStack);
+    schedulerPage->setObjectName(QStringLiteral("schedulerPage"));
+    QVBoxLayout *schedulerPageLayout = new QVBoxLayout(schedulerPage);
+    schedulerPageLayout->setContentsMargins(0, 0, 0, 0);
+    schedulerPageLayout->setSpacing(0);
+    QPushButton *schedulerBackButton = nullptr;
+    schedulerPageLayout->addWidget(
+        createAppBar(QStringLiteral("调度信息"), &schedulerBackButton));
+
+    QScrollArea *schedulerScroll = new QScrollArea(schedulerPage);
+    schedulerScroll->setWidgetResizable(true);
+    schedulerScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    QWidget *schedulerContent = new QWidget();
+    schedulerContent->setStyleSheet(QStringLiteral("background: #fbf8f5;"));
+    QVBoxLayout *schedulerLayout = new QVBoxLayout(schedulerContent);
+    schedulerLayout->setContentsMargins(24, 16, 24, 36);
+    schedulerLayout->setSpacing(22);
+
+    /* 9.1 按 RK3588 的四个 A55 与四个 A76 核心展示静态拓扑。 */
+    QGroupBox *topologyGroup = new QGroupBox(QStringLiteral("RK3588 CPU 拓扑"));
+    QVBoxLayout *topologyLayout = new QVBoxLayout(topologyGroup);
+    topologyLayout->setContentsMargins(24, 34, 24, 24);
+    topologyLayout->setSpacing(16);
+    QGridLayout *coreGrid = new QGridLayout();
+    coreGrid->setHorizontalSpacing(12);
+    coreGrid->setVerticalSpacing(12);
+    auto createCoreLabel = [](int core, const QString &architecture,
+                              bool bigCore) {
+        QLabel *label = new QLabel(
+            QStringLiteral("CPU%1\n%2").arg(core).arg(architecture));
+        label->setAlignment(Qt::AlignCenter);
+        label->setMinimumHeight(104);
+        label->setStyleSheet(bigCore
+                                 ? QStringLiteral(
+                                       "color: #963f2d; background: #ffe8dd; border-radius: 9px; "
+                                       "font-size: 24px; font-weight: 600;")
+                                 : QStringLiteral(
+                                       "color: #625852; background: #f3ece8; border-radius: 9px; "
+                                       "font-size: 24px; font-weight: 600;"));
+        return label;
+    };
+    for (int core = 0; core < 4; ++core)
+        coreGrid->addWidget(createCoreLabel(core, QStringLiteral("A55"), false),
+                            0, core);
+    for (int core = 4; core < 8; ++core)
+        coreGrid->addWidget(createCoreLabel(core, QStringLiteral("A76"), true),
+                            1, core - 4);
+    topologyLayout->addLayout(coreGrid);
+    schedulerLayout->addWidget(topologyGroup);
+
+    /* 9.2 展示编译进应用的线程职责与亲和性分配，不在此页面修改策略。 */
+    QGroupBox *affinityGroup = new QGroupBox(QStringLiteral("线程亲和性配置"));
+    QVBoxLayout *affinityLayout = new QVBoxLayout(affinityGroup);
+    affinityLayout->setContentsMargins(24, 34, 24, 24);
+    affinityLayout->setSpacing(0);
+    auto addAffinityRow = [affinityLayout](const QString &threadName,
+                                           const QString &role,
+                                           const QString &cores) {
+        QFrame *row = new QFrame();
+        row->setStyleSheet(QStringLiteral(
+            "QFrame { background: white; border-bottom: 1px solid #eee2dc; }"));
+        QHBoxLayout *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(10, 16, 10, 16);
+        QVBoxLayout *textLayout = new QVBoxLayout();
+        QLabel *nameLabel = new QLabel(threadName);
+        nameLabel->setStyleSheet(QStringLiteral(
+            "color: #302d2b; font-size: 27px; font-weight: 600; border: none;"));
+        QLabel *roleLabel = new QLabel(role);
+        roleLabel->setStyleSheet(QStringLiteral(
+            "color: #85776f; font-size: 21px; border: none;"));
+        textLayout->addWidget(nameLabel);
+        textLayout->addWidget(roleLabel);
+        QLabel *coreLabel = new QLabel(cores);
+        coreLabel->setStyleSheet(QStringLiteral(
+            "color: #9c422f; background: #fff0e9; border-radius: 7px; "
+            "font-size: 23px; font-weight: 600; padding: 9px 14px;"));
+        rowLayout->addLayout(textLayout, 1);
+        rowLayout->addWidget(coreLabel);
+        affinityLayout->addWidget(row);
+    };
+    addAffinityRow(QStringLiteral("Main_UI"),
+                   QStringLiteral("界面渲染与交互"), QStringLiteral("CPU7"));
+    addAffinityRow(QStringLiteral("Thread_Video"),
+                   QStringLiteral("V4L2 采集与 RGA 转换"), QStringLiteral("CPU6"));
+    addAffinityRow(QStringLiteral("Thread_Percept"),
+                   QStringLiteral("GPIO 事件等待"), QStringLiteral("CPU0–3"));
+    addAffinityRow(QStringLiteral("Thread_Snapshot"),
+                   QStringLiteral("JPEG 编码与保存"), QStringLiteral("CPU0–3"));
+    addAffinityRow(QStringLiteral("Thread_Monitor"),
+                   QStringLiteral("系统内存采样"), QStringLiteral("CPU0–3"));
+    schedulerLayout->addWidget(affinityGroup);
+
+    QLabel *schedulerNote = new QLabel(QStringLiteral(
+        "本页面展示应用当前配置的调度策略，不提供运行时修改亲和性、优先级或调度策略的控件。"));
+    schedulerNote->setWordWrap(true);
+    schedulerNote->setStyleSheet(QStringLiteral(
+        "color: #6f625b; background: #faf3ef; border-left: 5px solid #ef5a3c; "
+        "font-size: 22px; padding: 16px 20px;"));
+    schedulerLayout->addWidget(schedulerNote);
+    schedulerLayout->addStretch(1);
+    schedulerScroll->setWidget(schedulerContent);
+    schedulerPageLayout->addWidget(schedulerScroll, 1);
+    pageStack->addWidget(schedulerPage);
+
     connect(perceptCard.button, &QPushButton::clicked,
             this, [this]() {
                 pageStack->setCurrentWidget(perceptPage);
@@ -1187,6 +1412,12 @@ void MainWindow::initPages() {
             this, [this]() {
                 pageStack->setCurrentWidget(homePage);
             });
+    connect(schedulerCard.button, &QPushButton::clicked, this, [this]() {
+        pageStack->setCurrentWidget(schedulerPage);
+    });
+    connect(schedulerBackButton, &QPushButton::clicked, this, [this]() {
+        pageStack->setCurrentWidget(homePage);
+    });
 
     auto createMemoryValue = []() {
         QLabel *value = new QLabel();

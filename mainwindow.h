@@ -110,6 +110,29 @@ class MainWindow : public QMainWindow {
     /* 创建系统首页和页面栈。 */
     void initPages();
 
+    /* 首页系统总状态和各模块摘要。 */
+    QLabel *homeSystemStatusValue = nullptr;
+    QLabel *homeVideoSummaryStatusValue = nullptr;
+    QLabel *homeMemorySummaryStatusValue = nullptr;
+    QLabel *homePerceptSummaryStatusValue = nullptr;
+
+    enum class ModuleState {
+        Initializing,
+        Healthy,
+        Error
+    };
+    ModuleState m_videoState = ModuleState::Initializing;
+    ModuleState m_memoryState = ModuleState::Initializing;
+    ModuleState m_perceptState = ModuleState::Initializing;
+
+    /* 同步更新首页摘要和对应模块卡片。 */
+    void setHomeModuleStatus(QLabel *cardValue,
+                             QLabel *summaryValue,
+                             const QString &status);
+
+    /* 根据视频、内存和感知模块状态更新系统总状态。 */
+    void updateSystemStatus();
+
     /* 创建首页使用的模块入口卡片。 */
     ModuleCard createModuleCard(const QString &title,
                                 const QString &initialStatus);
@@ -137,6 +160,7 @@ class MainWindow : public QMainWindow {
 
     /* 感知页面及其状态控件。 */
     QWidget *perceptPage = nullptr;
+    QWidget *schedulerPage = nullptr;
     QLabel *homePerceptStatusValue = nullptr;
     QLabel *perceptDeviceStatusValue = nullptr;
     QLabel *perceptStateValue = nullptr;

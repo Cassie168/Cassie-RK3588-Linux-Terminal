@@ -153,6 +153,7 @@ static void collect_memory_snapshot(struct atk_mem_snapshot *snapshot) {
 #endif
 
     collect_buddy_snapshot(snapshot);
+    
     snapshot->cma_frag_index =
         calculate_cma_frag_index(snapshot->cma_free,
                                  snapshot->cma_max_block_bytes);
@@ -196,7 +197,6 @@ static int __init rk_mem_monitor_init(void) {
     /* 如果当前内核的 Buddy 阶数和我们定义的数组长度不一致，这行代码就会让编译直接报错 */
     BUILD_BUG_ON(MAX_ORDER != ATK_MEM_ORDER_COUNT);
 
-    /* 字符设备号、cdev、class、device 按依赖顺序逐层建立。 */
     ret = alloc_chrdev_region(&dev_num, 0, 1, ATK_MEM_DEVICE_NAME);
     if (ret < 0)
         return ret;
@@ -245,5 +245,5 @@ module_init(rk_mem_monitor_init);
 module_exit(rk_mem_monitor_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Tongwandou");
+MODULE_AUTHOR("Nihc");
 MODULE_DESCRIPTION("RK3588 system memory, Buddy and CMA monitor");

@@ -139,7 +139,7 @@ bool VideoDevice::initMmap() {
     memset(&req, 0, sizeof(req));
     req.count = kCaptureBufferCount;    // 6
     req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-    req.memory = V4L2_MEMORY_MMAP;
+    req.memory = V4L2_MEMORY_MMAP;  // 使用驱动分配、用户空间映射的内存方式
 
     /* 1. 请求缓冲区 */
     if (ioctl(fd, VIDIOC_REQBUFS, &req) == -1) {
@@ -167,15 +167,12 @@ bool VideoDevice::initMmap() {
         memset(&planes, 0, sizeof(planes));
 
         buf.type = req.type;
-        buf.memory = V4L2_MEMORY_MMAP;
+        buf.memory = V4L2_MEMORY_MMAP;  
         buf.index = i;
         buf.m.planes = planes;
         buf.length = planeCount;
 
-        // 查询驱动已经分配好的某一块缓冲区的详细信息，为后续的 mmap() 内存映射做准备
-        // 每块缓冲区实际分配了多大的内存？
-        // 每块缓冲区对应的内存映射偏移量是多少？
-        // 每块缓冲区现在处于什么状态？
+        // 查询缓冲区
         if (ioctl(fd, VIDIOC_QUERYBUF, &buf) == -1) {  
             std::cerr << "[VideoDevice] VIDIOC_QUERYBUF failed at index "
                       << i << ": " << std::strerror(errno) << std::endl;
@@ -186,23 +183,25 @@ bool VideoDevice::initMmap() {
         size_t length = buf.m.planes[0].length;         // 映射多大的内存
         off_t offset = buf.m.planes[0].m.mem_offset;    // 映射哪一块内存
 
-        /* MMAP 成功后再导出对应的 DMA-BUF。 */
+        /* 内存映射 */
         buffers[i].length = length; 
-        buffers[i].start = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset);  // 内存映射，.start保存虚拟地址空间
+        buffers[i].start = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset);  // .start保存虚拟地址空间
         if (MAP_FAILED == buffers[i].start) {
             std::cerr << "[VideoDevice] mmap failed at index " << i
                       << ": " << std::strerror(errno) << std::endl;
             return false;
         }
 
-        /* DMA-BUF 让 RGA 直接访问驱动缓冲区，省去 CPU 侧帧拷贝。 */
+        /* DMA-BUF 让 RGA 直接访问驱动缓冲区，省去 CPU 侧帧拷贝 */
         struct v4l2_exportbuffer expbuf;
         memset(&expbuf, 0, sizeof(expbuf));
         expbuf.type = req.type;
         expbuf.index = i;
         expbuf.plane = 0;
         expbuf.flags = O_CLOEXEC;
-        if (ioctl(fd, VIDIOC_EXPBUF, &expbuf) == 0) {   // 	给这块缓冲区导出一个可供 RGA 使用的 FD
+
+        // 给这块缓冲区导出一个可供 RGA 使用的 FD，DMA-BUF
+        if (ioctl(fd, VIDIOC_EXPBUF, &expbuf) == 0) {   
             buffers[i].exportFd = expbuf.fd;
         } else {
             buffers[i].exportFd = -1;
@@ -252,6 +251,7 @@ bool VideoDevice::startCapturing() {
                   << std::strerror(errno) << std::endl;
         return false;
     }
+    
     streaming = true;
     return true;
 }
@@ -287,7 +287,10 @@ bool VideoDevice::getFrame(int *dmaBufFd) {
         return false;
     }
 
+    // 更新当前取出采集缓冲区的编号
+    // 后续重新入队时就依据此编号
     index = static_cast<int>(buf.index);
+    
     /* 只向调用方返回 RGA 所需的 DMA-BUF FD，缓冲区资源仍归本对象管理。 */
     *dmaBufFd = buffers[index].exportFd;
 
@@ -318,6 +321,7 @@ bool VideoDevice::releaseFrame() {
         return false;
     }
     index = -1;
+    
     return true;
 }
 

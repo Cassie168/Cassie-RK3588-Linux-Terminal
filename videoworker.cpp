@@ -220,17 +220,7 @@ void VideoWorker::startWork() {
     CpuAffinityManager::bindToCore(6);
     CpuAffinityManager::setThreadName("Thread_Video");
 
-    /* 1. 初始化 DRM 缓冲池 */
-    if (!initDrm() || !allocateDumbPool()) {
-        emit errorOccurred("Failed to init DRM Memory Pool!");
-        if (m_drmFd >= 0) {
-            close(m_drmFd);
-            m_drmFd = -1;
-        }
-        return;
-    }
-
-    /* 2. 初始化摄像头 */
+    /* 1. 初始化摄像头 */
     m_video = std::make_unique<VideoDevice>(kVideoDevicePath);
     /* V4L2 设备依次完成打开、格式协商和 STREAMON。 */
     if (!m_video->openDevice() || !m_video->initDevice() || !m_video->startCapturing()) {
@@ -239,6 +229,16 @@ void VideoWorker::startWork() {
         destroyDumbPool();
         close(m_drmFd);
         m_drmFd = -1;
+        return;
+    }
+
+    /* 2. 初始化 DRM 缓冲池 */
+    if (!initDrm() || !allocateDumbPool()) {
+        emit errorOccurred("Failed to init DRM Memory Pool!");
+        if (m_drmFd >= 0) {
+            close(m_drmFd);
+            m_drmFd = -1;
+        }
         return;
     }
 
@@ -281,7 +281,7 @@ void VideoWorker::startWork() {
             if (!(fds[0].revents & POLLIN))
                 continue;
 
-            if (m_video->getFrame(&dmaBufFd)) { // 从 V4L2 队列取出填充好的 buffer
+            if (m_video->getFrame(&dmaBufFd)) { // 从 V4L2 队列取出采集好的 buffer
                 /* 1. 读取抓拍请求；复制路径后释放锁，RGA 和 QImage 操作不占用请求锁。 */
                 QString snapshotPath;
                 bool snapshotCandidate = false;
@@ -316,7 +316,7 @@ void VideoWorker::startWork() {
 
                 /*
                  * 3. 取得显示发布权后，在四块缓冲区之间轮转。
-                 * UI 繁忙时跳过当前帧转换，待处理的抓拍请求保留到
+                 * UI 繁忙时跳过当前帧转换，待处理的抓拍请求保留到。
                  * 下一张能够发布的显示帧。
                  */
                 if (publishDisplay) {
@@ -354,7 +354,7 @@ void VideoWorker::startWork() {
 
                             // 引用 DRM 缓冲区中已有的图像数据
                             const QImage frameView(
-                                static_cast<uchar *>(targetFrame.mapAddr), // 	DRM 缓冲区映射地址
+                                static_cast<uchar *>(targetFrame.mapAddr), // DRM 缓冲区映射地址
                                 targetFrame.width,
                                 targetFrame.height,
                                 targetFrame.pitch,
@@ -414,8 +414,9 @@ void VideoWorker::startWork() {
         }
     }
 
-    m_isVideoRunning.store(false, std::memory_order_release);
     /* 视频采集循环结束。 */
+    m_isVideoRunning.store(false, std::memory_order_release);
+
     failPendingSnapshot(QStringLiteral("video_stopped"));
 
     /* DRM 池保留到析构阶段，避免 UI 持有的外部 QImage 悬空 */

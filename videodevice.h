@@ -69,22 +69,19 @@ class VideoDevice {
     int getWidthStride() const { return captureWidthStride; }
 
   private:
-    /* 一块 V4L2 MMAP 缓冲区及其导出的 DMA-BUF FD。 */
+    /* 一块 V4L2 MMAP 缓冲区及其导出的 DMA-BUF FD */
     struct CaptureBuffer {
-        void *start = nullptr;
+        void *start = nullptr;      // 缓冲区映射到用户空间后的虚拟地址
         std::size_t length = 0;
-        int exportFd = -1;
+        int exportFd = -1;          // 导出的 DMA-BUF 文件描述符
     };
+
+    CaptureBuffer *buffers = nullptr;   // 缓冲区信息数组
+    unsigned int n_buffers = 0;         // 缓冲区数量
+    int index = -1;                     // 当前已经取出的缓冲区编号
 
     std::string devName; /* 设备节点路径 */
     int fd = -1;         /* 设备文件描述符 */
-
-    /* 本对象拥有 MMAP 地址和每个 DMA-BUF FD。 */
-    CaptureBuffer *buffers = nullptr;
-    unsigned int n_buffers = 0; /* 驱动实际分配的缓冲区数量 */
-
-    /* 当前尚未 QBUF 的缓冲区索引；-1 表示没有在外帧。 */
-    int index = -1;
 
     /* 当前链路采用单 plane NV12，多 plane 格式在初始化阶段返回失败。 */
     unsigned int planeCount = 1;
@@ -94,8 +91,6 @@ class VideoDevice {
     int captureHeight = 0;
     int captureWidthStride = 0;
     bool streaming = false; /* STREAMON 已成功且尚未 STREAMOFF */
-
-    
 };
 
 #endif // VIDEODEVICE_H

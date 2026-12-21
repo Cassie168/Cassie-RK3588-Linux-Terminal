@@ -13,7 +13,7 @@ VideoDisplayWidget::VideoDisplayWidget(QWidget *parent)
 /* 保存外部 DRM 映射的非拥有型图像视图，并调度一次异步绘制。 */
 void VideoDisplayWidget::setFrame(const QImage &frame) {
     m_frame = frame;
-    update();   // 通知 Qt 当前控件需要重新绘制，此时图像还没有完成绘制
+    update();   // Qt 自动调用对应控件的 paintEvent()
 }
 
 /* 丢弃外部映射引用，并请求将显示区域恢复为黑色。 */
@@ -26,7 +26,7 @@ void VideoDisplayWidget::clearFrame() {
 }
 
 /* 绘制图像 
-   保持宽高比绘制当前帧，完成后通知视频线程解除缓冲区背压*/
+   保持宽高比绘制当前帧，完成后通知视频线程解除缓冲区背压 */
 void VideoDisplayWidget::paintEvent(QPaintEvent *event) {
     Q_UNUSED(event)
 

@@ -48,7 +48,7 @@ struct atk_mem_snapshot {
     __u64 available_ram;    // 系统预计可用内存
     __u64 cma_free;         // CMA 空闲内存总量
     __u64 cma_max_block_bytes;  // 观察到的 CMA 最大非空 Buddy 阶对应的空闲块大小
-    __u64 system_max_block_bytes;   // 已采集的所有 Zone 中最高的非空 order 对应的空闲块大小
+    __u64 system_max_block_bytes;  // 已采集的所有 Zone 中最高的非空 order 对应的空闲块大小
 
     /* 当前固定容纳 Node 0 的 DMA 与 Normal zone。 */
     struct atk_mem_zone_snapshot zones[ATK_MEM_ZONE_CAPACITY];

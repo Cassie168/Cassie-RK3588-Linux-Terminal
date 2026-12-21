@@ -17,7 +17,7 @@ class VideoDevice;
 /**
  * @struct VideoFrame
  * @brief 用于描述一块 DRM 显示缓冲区
- * 
+ *
  * handle 用于销毁 DRM 缓冲区，mapAddr 是 RGA 写入和 QImage 显示时使用的映射地址。
  * 像素内存始终由 VideoWorker 创建和销毁。
  */
@@ -31,7 +31,7 @@ struct VideoFrame {
     int virWidth = 0; /* RGA 使用的像素步幅，virWidth = pitch/4 */
 
     // VideoFrame 本身只保存管理信息，真正的图像数据位于 mapAddr 指向的内存中
-    void *mapAddr = nullptr;    // 映射到用户空间的虚拟地址
+    void *mapAddr = nullptr; // 映射到用户空间的虚拟地址
 };
 
 /**
@@ -92,35 +92,40 @@ class VideoWorker : public QObject {
     void stopWork();
 
   private:
-    std::unique_ptr<VideoDevice> m_video;   // 管理 VideoDevice 对象
-    std::unique_ptr<RgaWorker> m_rga;       // 管理 RgaWorker 对象
+    std::unique_ptr<VideoDevice> m_video; // 管理 VideoDevice 对象
+    std::unique_ptr<RgaWorker> m_rga;     // 管理 RgaWorker 对象
 
     /* 视频可接受抓拍请求，以及外部是否请求停止。 */
-    std::atomic<bool> m_isVideoRunning;     // 视频是否正在运行
-    std::atomic<bool> m_stopRequested;      // 是否请求停止视频线程
+    std::atomic<bool> m_isVideoRunning; // 视频是否正在运行
+    std::atomic<bool> m_stopRequested;  // 是否请求停止视频线程
 
     /* 显示背压状态和显示发布开关。 */
-    std::atomic<bool> m_isUiBusy;           // UI是否正在处理上一帧
-    std::atomic<bool> m_displayEnabled;     // 是否允许发布显示帧
+    std::atomic<bool> m_isUiBusy;       // UI是否正在处理上一帧
+    std::atomic<bool> m_displayEnabled; // 是否允许发布显示帧
 
     /* 以下抓拍请求状态全部由 m_snapshotMutex 保护。 */
-    QMutex m_snapshotMutex;                 // 保护抓拍请求的互斥锁
-    bool m_snapshotPending = false;         // 是否有待处理的抓拍请求
+    QMutex m_snapshotMutex;         // 保护抓拍请求的互斥锁
+    bool m_snapshotPending = false; // 是否有待处理的抓拍请求
     /* 当前待处理抓拍的保存路径。 */
     QString m_snapshotOutputPath;
 
     /* DRM 描述符及四帧轮转显示缓冲池。 */
-    int m_drmFd = -1;                       /* /dev/dri/card0 句柄 */
-    std::vector<VideoFrame> m_framePool;    /* 显存内存池 (4帧) */
-    /* 打开 DRM 主节点。 */
+    int m_drmFd = -1;                    /* /dev/dri/card0 句柄 */
 
+    std::vector<VideoFrame> m_framePool; /* 显存内存池 (4帧) */
+
+    /* 打开 DRM 主节点。 */
     bool initDrm();
+
     /* 分配并映射固定大小的 dumb buffer 池。 */
     bool allocateDumbPool();
+
     /* 解除映射并销毁全部 dumb buffer。 */
     void destroyDumbPool();
+
     /* 结束失败的抓拍请求。 */
     void failPendingSnapshot(const QString &reason);
+    
     /* 调用方必须持有 m_snapshotMutex。 */
     void clearSnapshotRequestLocked();
 };

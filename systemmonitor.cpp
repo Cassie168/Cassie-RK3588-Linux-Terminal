@@ -41,7 +41,7 @@ SystemMonitor::~SystemMonitor() {
     }
 }
 
-/* 在监控线程中打开驱动，立即采样一次并启动周期定时器。 */
+/* 在监控线程中打开驱动，立即采样一次并启动周期定时器 */
 void SystemMonitor::startMonitoring(int intervalMs) {
     /* 监控和 compact_memory 写入都留在小核，避免占用视频与 UI 大核。 */
     CpuAffinityManager::setThreadName("Thread_Monitor");
@@ -61,10 +61,12 @@ void SystemMonitor::startMonitoring(int intervalMs) {
     m_timer = new QTimer(this);
     connect(m_timer, &QTimer::timeout,
             this, &SystemMonitor::onTimeout);
-
+    
+    // 手动执行一次onTimeout()
+    // 目的是让程序刚启动时就立即采集数据，避免用户等待一秒才能看到监控信息
     onTimeout();
 
-    // 启动定时器
+    // 启动周期性定时器
     m_timer->start(intervalMs);
 }
 
@@ -113,7 +115,7 @@ bool SystemMonitor::collectSnapshot(SystemMemorySnapshot &snapshot) {
 
     snapshot.sampledAt = QDateTime::currentDateTime();
 
-    /* CPU 使用率依赖对象保存的上一轮累计计数。 */
+    /* 相邻两次采样时间窗口内 CPU 非空闲时间占这段总时间的比例 */
     snapshot.cpuRate = readCpuRate();
 
     if (snapshot.memory.total_ram > 0) {
@@ -199,7 +201,7 @@ bool SystemMonitor::readCmaTotal(quint64 &cmaTotalBytes) const {
     return false;
 }
 
-/* 根据 /proc/stat 两次累计计数的差值计算采样区间 CPU 使用率。 */
+/* 根据 /proc/stat 两次累计计数的差值计算采样区间 CPU 使用率 */
 double SystemMonitor::readCpuRate() {
     QFile file(QString::fromLatin1(kCpuStatPath));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -238,6 +240,7 @@ double SystemMonitor::readCpuRate() {
         return 0.0;
     }
 
+    // 一段时间内 CPU 非空闲时间占这段总时间的比例
     return static_cast<double>(totalDelta - idleDelta) / static_cast<double>(totalDelta) * 100.0;
 }
 
