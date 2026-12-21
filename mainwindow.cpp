@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "cpuaffinitymanager.h"
 #include "perceptworker.h"
 #include "snapshotworker.h"
 #include "systemmonitor.h"
@@ -325,6 +326,18 @@ void MainWindow::onVideoFrameReady(int index) {
                            frame->pitch,
                            QImage::Format_RGB32);
     videoDisplayWidget->setFrame(frameView);
+}
+
+/* 首次绘制完成后设置 UI 线程名称和 CPU 亲和性。 */
+void MainWindow::paintEvent(QPaintEvent *event) {
+    QMainWindow::paintEvent(event);
+
+    if (!m_uiAffinityApplied) {
+        /* 延迟到首次绘制后绑定，避免影响 Qt 启动阶段的界面初始化。 */
+        CpuAffinityManager::setThreadName("Main_UI");
+        CpuAffinityManager::bindToCore(7);
+        m_uiAffinityApplied = true;
+    }
 }
 
 /* 感知触发槽函数：向视频流水线提交一次抓拍请求。 */

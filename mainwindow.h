@@ -15,8 +15,9 @@ class QPushButton;
 class QStackedWidget;
 class QWidget;
 class QProgressBar;
-
+class QPaintEvent;
 class QThread;
+
 class SnapshotWorker;
 class VideoDisplayWidget;
 class VideoWorker;
@@ -41,6 +42,10 @@ class MainWindow : public QMainWindow {
   signals:
     /* 将用户的一次主动操作投递给内存监控工作线程。 */
     void globalCompactionRequested();
+
+  protected:
+    /* 首次绘制后设置 UI 线程名称和 CPU 亲和性。 */
+    void paintEvent(QPaintEvent *event) override;
 
   private slots:
     /* 接收视频线程发布的 DRM 缓冲区索引。 */
@@ -188,6 +193,9 @@ class MainWindow : public QMainWindow {
     QLabel *compactionOrderDetailsValue = nullptr;
     bool hasMemorySnapshot = false;
     bool compactionPending = false;
+
+    /* 首次绘制后只设置一次 UI 线程亲和性。 */
+    bool m_uiAffinityApplied = false;
 };
 
 #endif // MAINWINDOW_H

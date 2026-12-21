@@ -1,4 +1,5 @@
 #include "videoworker.h"
+#include "cpuaffinitymanager.h"
 #include "rgaworker.h"
 #include "videodevice.h"
 
@@ -215,6 +216,10 @@ void VideoWorker::startWork() {
     if (m_stopRequested.load(std::memory_order_acquire)) // 读取原子变量的值
         return;
 
+    /* 0. 配置视频线程的 CPU 亲和性和名称。 */
+    CpuAffinityManager::bindToCore(6);
+    CpuAffinityManager::setThreadName("Thread_Video");
+
     /* 1. 初始化 DRM 缓冲池 */
     if (!initDrm() || !allocateDumbPool()) {
         emit errorOccurred("Failed to init DRM Memory Pool!");
@@ -295,7 +300,7 @@ void VideoWorker::startWork() {
                 bool publishDisplay = false;
                 if (m_displayEnabled.load(std::memory_order_acquire)) {
                     bool expected = false;
-                    
+
                     // 原子操作：检查 m_isUiBusy 当前是否等于 expected。如果相等，就将其修改为 true 并返回成功
                     publishDisplay = m_isUiBusy.compare_exchange_strong(
                         expected, true,
@@ -315,7 +320,7 @@ void VideoWorker::startWork() {
                  * 下一张能够发布的显示帧。
                  */
                 if (publishDisplay) {
-                    const int targetPoolIdx = frameIndex % kFramePoolSize;  // 选择一块 DRM 缓冲区
+                    const int targetPoolIdx = frameIndex % kFramePoolSize; // 选择一块 DRM 缓冲区
                     bool conversionOk = false;
 
                     /* 4. 转换当前视频帧，显示和抓拍复用同一份转换结果。 */
@@ -349,7 +354,7 @@ void VideoWorker::startWork() {
 
                             // 引用 DRM 缓冲区中已有的图像数据
                             const QImage frameView(
-                                static_cast<uchar *>(targetFrame.mapAddr),  // 	DRM 缓冲区映射地址
+                                static_cast<uchar *>(targetFrame.mapAddr), // 	DRM 缓冲区映射地址
                                 targetFrame.width,
                                 targetFrame.height,
                                 targetFrame.pitch,
@@ -384,7 +389,7 @@ void VideoWorker::startWork() {
                  * QBUF 失败后，当前已出队的缓冲区无法返回采集队列，
                  * 因此停止当前采集循环，避免可用缓冲区继续减少。
                  */
-                if (!m_video->releaseFrame()) {     // 归还 V4L2 采集缓冲区，将采集缓冲区重新交还给摄像头驱动
+                if (!m_video->releaseFrame()) { // 归还 V4L2 采集缓冲区，将采集缓冲区重新交还给摄像头驱动
                     qCritical() << "[Video] VIDIOC_QBUF failed:"
                                 << strerror(errno);
                     /* V4L2 缓冲区重新入队失败。 */
